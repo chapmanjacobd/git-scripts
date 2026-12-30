@@ -233,16 +233,9 @@ def test_pop_prints_the_command_that_resumes_an_interrupted_reset(git_repo, run_
 
 @pytest.fixture
 def fish_env(git_repo, tmp_path: Path) -> dict[str, str]:
-    """Point fish's config outside the repo (it writes config.fish on first run).
-
-    Also provide the interactive helper functions git-untrack calls.
-    """
+    """Point fish's config outside the repo (it writes config.fish on first run)."""
     config = tmp_path.parent / f"{tmp_path.name}-fish-config"
-    functions = config / "fish" / "functions"
-    functions.mkdir(parents=True)
-    (functions / "commit.fish").write_text("function commit\n    git commit -q -m $argv[1]\nend\n")
-    (functions / "confirm.fish").write_text("function confirm\n    return 0\nend\n")
-    (functions / "added.fish").write_text("function added\n    git diff --cached --name-only\nend\n")
+    (config / "fish").mkdir(parents=True, exist_ok=True)
     env = git_repo.env
     env["XDG_CONFIG_HOME"] = str(config)
     return env
@@ -254,7 +247,7 @@ def test_untrack_reports_the_stash_used_around_the_pull(git_repo, run_fish, fish
     repo.commit_file("keep.txt", "keep\n", "base")
     repo.commit_file("untracked.txt", "data\n", "add file")
 
-    result = run_fish("git-untrack", "untracked.txt", cwd=repo.path, env=fish_env)
+    result = run_fish("git-untrack", "untracked.txt", cwd=repo.path, env=fish_env, input="y\n")
 
     assert result.returncode == 0, result.stderr
     assert "working changes are in stash " in result.stderr
@@ -273,7 +266,7 @@ def test_untrack_leaves_an_unrelated_stash_alone(git_repo, run_fish, fish_env) -
     repo.run_git("stash", "push", "-m", "unrelated")
     repo.file("drop.txt").unlink()
 
-    result = run_fish("git-untrack", "drop.txt", cwd=repo.path, env=fish_env)
+    result = run_fish("git-untrack", "drop.txt", cwd=repo.path, env=fish_env, input="y\n")
 
     assert result.returncode == 0, result.stderr
     assert "working changes are in stash" not in result.stderr

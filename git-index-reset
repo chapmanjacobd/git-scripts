@@ -1,12 +1,25 @@
 #!/usr/bin/env fish
-# Defined interactively
+# Rebuild the index from HEAD and mark modified files skip-worktree.
 set -l index (git rev-parse --git-path index)
 set -l backup "$index.old"
 
 if test -e $index
-    cp $index $backup
+    if not cp $index $backup
+        echo "git index-reset: could not back up $index" >&2
+        return 1
+    end
     echo "git index-reset: rebuilding $index; backup is $backup" >&2
-    trash $index
+    if command -q trash
+        trash $index
+    else
+        command rm -f $index
+    end
+    set -l remove_status $status
+    if test $remove_status -ne 0
+        mv -f $backup $index
+        echo "git index-reset: could not remove the old index; restored the previous index" >&2
+        return 1
+    end
 end
 
 if not git reset

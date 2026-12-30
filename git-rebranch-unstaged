@@ -1,3 +1,40 @@
 #!/usr/bin/env fish
-# Defined in /tmp/fish.CLcaOC/gitMoveToNewBranch.fish @ line 2
-git stash -a && git checkout main && git pull && git stash pop && command git checkout -b $argv && wip.commit.auto
+# Move uncommitted changes from main onto a new branch and commit them.
+if test (count $argv) -ne 1
+    echo 'usage: git rebranch-unstaged <new-branch>' >&2
+    return 2
+end
+
+set -l branch $argv[1]
+set -l dir (dirname (status --current-filename))
+
+git stash push --all --message "git rebranch-unstaged"
+or return
+
+git switch main
+or return
+
+if not git pull
+    echo "git rebranch-unstaged: git pull failed; changes are in the stash from git stash list" >&2
+    return 1
+end
+
+git stash pop
+or return
+
+command git switch -c $branch
+or return
+
+git add -A
+or return
+
+if git diff --cached --quiet
+    echo "git rebranch-unstaged: no changes to commit" >&2
+    return 0
+end
+
+set -l message ($dir/git-wip-message --staged)
+if test -z "$message"
+    set message "WIP"
+end
+git commit -m "$message"

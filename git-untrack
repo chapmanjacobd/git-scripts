@@ -1,8 +1,13 @@
 #!/usr/bin/env fish
-# Defined interactively
-git rm --cached $argv
+# Untrack paths, commit the removal, and add them to .git/info/exclude.
+if test (count $argv) -eq 0
+    echo 'usage: git untrack <path>...' >&2
+    return 2
+end
+
+git rm --cached -- $argv
 or return
-commit untrack
+git commit -m untrack
 or return
 git add .
 # Name the stash and show its commit so an interrupted pull is recoverable.
@@ -21,7 +26,8 @@ end
 if test -n "$stash"
     echo "git untrack: working changes are in stash $stash" >&2
 end
-if confirm
+read -P "git untrack: pull and add the untracked paths to .git/info/exclude? [y/N] " -l response
+if string match -qr '^[Yy]' -- "$response"
     if not git pull
         if test -n "$stash"
             echo "git untrack: pull failed; restoring your changes from stash $stash" >&2
@@ -33,6 +39,6 @@ if confirm
         git stash pop
         or echo "git untrack: could not restore stash $stash; it is still in 'git stash list'" >&2
     end
-    added | tee -a .git/info/exclude
+    git diff --cached --name-only | tee -a .git/info/exclude
     git reset
 end

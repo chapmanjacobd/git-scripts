@@ -1,8 +1,48 @@
 #!/usr/bin/env fish
-# Defined via `source`
-set tmp_fifo (mktemp -u)
-mkfifo $tmp_fifo
-git fast-export --signed-tags=strip --all >$tmp_fifo &
-mkcd ../newrepo/
-git fast-import <$tmp_fifo
-rm $tmp_fifo
+# Recreate the current repository's history in ../newrepo with fast-import.
+if not git rev-parse --git-dir >/dev/null 2>&1
+    echo 'git-reclone: not inside a git repository' >&2
+    return 1
+end
+
+set -l branch (git symbolic-ref --quiet --short HEAD 2>/dev/null)
+set -l stream (mktemp)
+or return 1
+
+if not git fast-export --signed-tags=strip --all > $stream
+    command rm -f $stream
+    return 1
+end
+
+if not test -d ../newrepo
+    command mkdir -p ../newrepo
+    or begin
+        command rm -f $stream
+        return 1
+    end
+end
+cd ../newrepo
+or begin
+    command rm -f $stream
+    return 1
+end
+
+git init -q
+or begin
+    command rm -f $stream
+    return 1
+end
+if test -n "$branch"
+    git symbolic-ref HEAD "refs/heads/$branch"
+end
+
+git fast-import < $stream
+set -l import_status $status
+command rm -f $stream
+
+if test $import_status -eq 0; and test -n "$branch"
+    git checkout -f
+    set import_status $status
+end
+
+return $import_status
