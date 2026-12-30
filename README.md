@@ -2,7 +2,7 @@
 
 Small Git workflow commands for reviewing, fixing, inspecting, and rearranging history.
 
-The project contains 140 executable `git-*` commands, 6 shared Python helper modules, and the self-contained test suite.
+The project contains 140 executable `git-*` commands, the `gitconfig.format` helper, 6 shared Python helper modules, and the self-contained test suite.
 
 Project home: <https://github.com/chapmanjacobd/git-scripts>
 
@@ -66,6 +66,7 @@ BSD Zero Clause (0BSD), see `LICENSE`. Third-party scripts and personal host-spe
 
 | Command | Description |
 | --- | --- |
+| `gitconfig.format` | Normalize git-config-syntax files with Git semantic verification. |
 | `git abort` | Abort whichever Git operation (rebase, am, revert, cherry-pick, or merge) is in progress. |
 | `git absorb` | Collapse a commit range into a single commit. |
 | `git add-skip-whitespace` | Stage the current diff while ignoring whitespace-only changes. |
