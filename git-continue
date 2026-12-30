@@ -1,5 +1,5 @@
 #!/usr/bin/env fish
-# Defined interactively
+# Continue the in-progress rebase, am, revert, cherry-pick, merge, or git-imerge.
 
 set -l git_dir (git rev-parse --absolute-git-dir 2>/dev/null)
 or begin

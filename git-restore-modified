@@ -1,4 +1,4 @@
 #!/usr/bin/env fish
-# Defined interactively
+# Show the diff and discard unstaged modifications to tracked files.
 git diff
 git restore (git-status-filter M M)

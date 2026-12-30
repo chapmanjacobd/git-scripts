@@ -1,5 +1,5 @@
 #!/usr/bin/env fish
-# Defined interactively
+# Abort whichever Git operation (rebase, am, revert, cherry-pick, or merge) is in progress.
 # Abort whichever operation is in progress. The state markers under the git
 # directory identify the operation, so we run one abort command instead of
 # trying every one in turn.

@@ -1,5 +1,5 @@
 #!/usr/bin/env fish
-# Defined interactively
+# Pick a deleted file with fzf and restore it from the commit before deletion.
 set -l file (git log --diff-filter=D --summary | grep "delete mode" | awk '{print $4}' | sort -u | fzf --prompt="Select file to restore: ")
 
 if test -z "$file"

@@ -1,4 +1,5 @@
 #!/usr/bin/env fish
+# Show each commit's diff against its parents.
 for line in (git log --format="%H %P")
     set parts (string split ' ' $line)
     set commit $parts[1]

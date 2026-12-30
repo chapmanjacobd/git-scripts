@@ -1,5 +1,5 @@
 #!/usr/bin/env fish
-# Defined interactively
+# Apply a patch to an isolated index and commit it to HEAD.
 if test (count $argv) -eq 0
     echo "Usage: git applyhead <patch-file>"
     return 1

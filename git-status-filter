@@ -1,5 +1,5 @@
 #!/usr/bin/env fish
-# Defined interactively
+# Print git status paths whose two status letters match X and Y.
 # usage: git-status-filter X Y [git-status-args...]
 set X $argv[1]
 set Y $argv[2]

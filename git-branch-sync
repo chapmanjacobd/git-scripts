@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Show each local branch's relationship to its configured upstream.
 
 set -euo pipefail
 

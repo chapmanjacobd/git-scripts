@@ -1,4 +1,5 @@
 #!/usr/bin/env fish
+# Pick a commit with fzf, skipping fixup, squash, and amend commits.
 set -l prompt_text "select commit > "
 if test (count $argv) -gt 0
     set prompt_text $argv[1]

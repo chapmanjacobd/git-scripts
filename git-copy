@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # Copy commits into another repository.
 #
-#   git copy -3 ~/phone             # last 3 commits -> ~/phone
-#   git copy main~2..main ~/phone   # a range
-#   git copy abc123 def456 ~/phone  # individual commits, in command order
-#   git copy -3 ~/phone -- bin      # only changes under bin/
-#   git copy --add=skip -3 ~/phone  # never add files
-#   git copy --rename=existing -3 ~/phone  # move files ~/phone already has
-#   git copy --add=ask --rename=ask --modify=ask -3 ~/phone
+#   git copy -3 ~/other-repo             # last 3 commits -> ~/other-repo
+#   git copy main~2..main ~/other-repo   # a range
+#   git copy abc123 def456 ~/other-repo  # individual commits, in command order
+#   git copy -3 ~/other-repo -- bin      # only changes under bin/
+#   git copy --add=skip -3 ~/other-repo  # never add files
+#   git copy --rename=existing -3 ~/other-repo  # move files ~/other-repo already has
+#   git copy --add=ask --rename=ask --modify=ask -3 ~/other-repo
 #
 # The last argument before -- is the destination; the arguments before it name
 # commits in the current repository, and the paths after -- limit what is
@@ -308,11 +308,11 @@ def build_parser() -> argparse.ArgumentParser:
         ),
         epilog="""\
 Examples:
-  git copy -3 ~/phone
-  git copy main~2..main ~/phone
-  git copy 1f3fc4f 574b430b ~/phone
-  git copy 574b430b ~/phone -- bin
-  git copy --add=ask --rename=ask --modify=ask -3 ~/phone
+  git copy -3 ~/other-repo
+  git copy main~2..main ~/other-repo
+  git copy 1f3fc4f 574b430b ~/other-repo
+  git copy 574b430b ~/other-repo -- bin
+  git copy --add=ask --rename=ask --modify=ask -3 ~/other-repo
 
 The last argument before -- is the destination; paths after -- limit the
 changes copied from the selected commits. A negative numeric argument such

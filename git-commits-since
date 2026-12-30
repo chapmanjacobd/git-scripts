@@ -1,4 +1,5 @@
 #!/usr/bin/env fish
+# List commits since a date or time.
 if test (count $argv) -eq 0
     echo "usage: git commits-since <time>" >&2
     echo "  <time> accepts ISO 8601 output from git commit-time, or any git date such as \"2 days ago\"" >&2

@@ -1,5 +1,5 @@
 #!/usr/bin/env fish
-# Defined interactively
+# Print paths relative to the repository root.
 set root (git rev-parse --show-toplevel 2>/dev/null) || begin
     echo "Not inside a git repository" >&2
     return 1

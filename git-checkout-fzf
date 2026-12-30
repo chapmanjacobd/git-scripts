@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Pick a local branch with fzf and check it out.
 set -e
 set -u
 set -o pipefail

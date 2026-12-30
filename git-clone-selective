@@ -1,4 +1,4 @@
 #!/usr/bin/env fish
-# Defined interactively
+# Clone a repository sparsely into ./selective and check out the given paths.
 git clone --filter=blob:none --sparse $argv[1] selective
 git -C selective sparse-checkout add $argv[2..-1]

@@ -1,5 +1,5 @@
 #!/usr/bin/env fish
-# Defined interactively
+# Rewrite a GitHub, GitLab, or Bitbucket origin URL from HTTPS to SSH.
 if not git rev-parse --git-dir >/dev/null 2>&1
     echo "Error: Not in a Git repository."
     return 1

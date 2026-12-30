@@ -1,5 +1,5 @@
 #!/usr/bin/env fish
-# Defined via `source`
+# Print the web URL for a path at the current branch.
 function _debug
     if set -q GIT_URL_DEBUG
         echo "$argv" >&2

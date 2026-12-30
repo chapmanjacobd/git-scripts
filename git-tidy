@@ -1,4 +1,5 @@
 #!/usr/bin/env fish
+# Clean up merged branches, old stashes, stale worktrees, and imerge state.
 set -l dry_run 0
 set -l skip_fetch 0
 set -l assume_yes 0

@@ -1,5 +1,5 @@
 #!/usr/bin/env fish
-# Defined interactively
+# Print the current commit hash.
 git rev-parse HEAD
 #git write-tree
 #git rev-parse (git rev-parse HEAD)^{tree}

@@ -1,4 +1,5 @@
 #!/usr/bin/env fish
+# Rebase a branch onto the default branch, choosing which stacked branches to keep.
 set -l dry_run 0
 set -l branch (git rev-parse --abbrev-ref HEAD)
 

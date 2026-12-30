@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
-# Show a patch with per-file statistics.
+# Show a diff using difftastic (difft).
 set -euo pipefail
 exec git -c diff.external=difft diff "$@"

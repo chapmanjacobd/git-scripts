@@ -1,2 +1,3 @@
 #!/usr/bin/env fish
+# List tracked files.
 git ls-files $argv

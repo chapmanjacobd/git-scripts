@@ -1,5 +1,5 @@
 #!/usr/bin/env fish
-# Defined interactively
+# Move the current commit onto a new branch and reset HEAD to its parent.
 set branch $argv[1]
 set commit $argv[2]
 set commit (test -n "$commit"; and echo $commit; or echo HEAD)

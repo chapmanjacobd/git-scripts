@@ -1,5 +1,5 @@
 #!/usr/bin/env fish
-# Defined interactively
+# Print git ls-files entries with a matching status letter.
 set -l target_status $argv[1]
 set -e argv[1]
 

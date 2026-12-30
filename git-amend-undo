@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Move HEAD back to the commit before the most recent amend, leaving its changes staged.
 set -euo pipefail
 
 usage() {

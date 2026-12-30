@@ -1,5 +1,5 @@
 #!/usr/bin/env fish
-# Defined interactively
+# Disable end-of-line conversion and text detection in the current repository.
 git config --local core.autocrlf false
 git config --local core.safecrlf false
 git config --local core.text false

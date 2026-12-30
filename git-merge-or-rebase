@@ -1,5 +1,5 @@
 #!/usr/bin/env fish
-# Defined interactively
+# Sync the current branch with <target>, preferring merge, then rebase, then git-imerge.
 #
 # Sync the current branch with <target>, preferring merge because it never
 # rewrites history. A merge is cheaper to reason about, so it wins whenever it

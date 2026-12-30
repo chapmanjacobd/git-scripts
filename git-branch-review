@@ -1,4 +1,5 @@
 #!/usr/bin/env fish
+# Review unmerged local branches and merge or delete each one.
 set -l dry_run 0
 set -l assume_yes 0
 set -l target

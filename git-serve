@@ -1,5 +1,5 @@
 #!/usr/bin/env fish
-# Defined interactively
+# Remove origin and allow pushes into the current repository.
 git remote -v
 git remote remove origin
 git config receive.denyCurrentBranch updateInstead

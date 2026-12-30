@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Print the origin default branch's commit SHA, resolved like zg.
+# Print the origin default branch's commit SHA.
 set -euo pipefail
 
 default_branch() {
