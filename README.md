@@ -2,12 +2,13 @@
 
 Small Git workflow commands for reviewing, fixing, inspecting, and rearranging history.
 
-This archive contains 140 executable `git-*` commands, 6 shared Python helper modules, and the self-contained test suite.
-Built from `chapmanjacobd/computer` commit `a57351c3cbad608998be9f68c46b65e70b05b019` on 2026-12-30.
+The project contains 140 executable `git-*` commands, 6 shared Python helper modules, and the self-contained test suite.
+
+Project home: <https://github.com/chapmanjacobd/git-scripts>
 
 ## Install
 
-Unzip the archive and put the directory on your `PATH`:
+Unzip a release archive (or clone this repository) and put the directory on your `PATH`:
 
 ```sh
 unzip git-scripts.zip
