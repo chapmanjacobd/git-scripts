@@ -1,0 +1,3 @@
+#!/usr/bin/env fish
+# Compatibility wrapper; canonical name is git-branch-rename.
+exec git-branch-rename $argv
