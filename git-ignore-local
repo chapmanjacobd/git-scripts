@@ -5,6 +5,8 @@ The local exclude file (.git/info/exclude) ignores paths without changing
 tracked files or a shared .gitignore. Arguments are relative to the current
 directory. With --literal/-F, each argument is escaped so the rule matches
 only that exact path; otherwise arguments are appended as gitignore patterns.
+With --untrack, also remove the paths from the index, commit the removal, and
+keep the working files on disk.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from git_ignore import (
     escape_literal,
     git_out,
     normalize,
+    untrack_and_ignore,
 )
 from git_io import configure_stdio
 
@@ -42,6 +45,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="escape each argument so it matches only that exact path",
     )
+    parser.add_argument(
+        "-u",
+        "--untrack",
+        action="store_true",
+        help="untrack the paths, commit the removal, and ignore them locally",
+    )
     parser.add_argument("paths", nargs="+", metavar="PATH", help="paths or patterns")
     args = parser.parse_args(argv)
 
@@ -53,10 +62,15 @@ def main(argv: list[str] | None = None) -> int:
         if not exclude.is_absolute():
             exclude = Path(cwd) / exclude
         patterns = []
+        relative_paths = []
         for argument in args.paths:
             relative = normalize(root, cwd, argument)
+            relative_paths.append(relative)
             patterns.append(escape_literal(relative) if args.literal else relative)
-        append_patterns(exclude, patterns)
+        if args.untrack:
+            untrack_and_ignore(root, relative_paths, exclude, patterns, PROG)
+        else:
+            append_patterns(exclude, patterns)
     except (IgnoreError, OSError) as exc:
         print(f"{PROG}: {exc}", file=sys.stderr)
         return 1

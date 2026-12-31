@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Add repository-relative paths or patterns to the shared .gitignore."""
+"""Add repository-relative paths or patterns to the shared .gitignore.
+
+With --untrack, also remove the paths from the index, commit the removal, and
+keep the working files on disk.
+"""
 
 from __future__ import annotations
 
@@ -14,6 +18,7 @@ from git_ignore import (
     escape_literal,
     git_out,
     normalize,
+    untrack_and_ignore,
 )
 from git_io import configure_stdio
 
@@ -36,6 +41,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="escape each argument so it matches only that exact path",
     )
+    parser.add_argument(
+        "-u",
+        "--untrack",
+        action="store_true",
+        help="untrack the paths, commit the removal, and ignore them",
+    )
     parser.add_argument("paths", nargs="+", metavar="PATH", help="paths or patterns")
     args = parser.parse_args(argv)
 
@@ -44,20 +55,27 @@ def main(argv: list[str] | None = None) -> int:
         root = Path(git_out(["rev-parse", "--show-toplevel"], cwd))
         patterns = []
         commands = []
+        relative_paths = []
         for argument in args.paths:
             relative = normalize(root, cwd, argument)
             pattern = escape_literal(relative) if args.literal else relative
             patterns.append("/" + pattern)
+            relative_paths.append(relative)
             absolute = str(root / relative.rstrip("/"))
             commands.append((absolute, relative))
-        append_patterns(root / ".gitignore", patterns)
+        target = root / ".gitignore"
+        if args.untrack:
+            untrack_and_ignore(root, relative_paths, target, patterns, PROG)
+        else:
+            append_patterns(target, patterns)
     except (IgnoreError, OSError) as exc:
         print(f"{PROG}: {exc}", file=sys.stderr)
         return 1
 
-    for absolute, relative in commands:
-        print(shlex.join(["git", "reset", "--", absolute]))
-        print(shlex.join(["git", "rm", "--cached", "--", absolute]))
+    if not args.untrack:
+        for absolute, relative in commands:
+            print(shlex.join(["git", "reset", "--", absolute]))
+            print(shlex.join(["git", "rm", "--cached", "--", absolute]))
     return 0
 
 

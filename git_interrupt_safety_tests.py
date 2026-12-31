@@ -241,41 +241,6 @@ def fish_env(git_repo, tmp_path: Path) -> dict[str, str]:
     return env
 
 
-def test_untrack_reports_the_stash_used_around_the_pull(git_repo, run_fish, fish_env) -> None:
-    """The file is untracked and the stash holding it during the pull is named."""
-    repo = git_repo
-    repo.commit_file("keep.txt", "keep\n", "base")
-    repo.commit_file("untracked.txt", "data\n", "add file")
-
-    result = run_fish("git-untrack", "untracked.txt", cwd=repo.path, env=fish_env, input="y\n")
-
-    assert result.returncode == 0, result.stderr
-    assert "working changes are in stash " in result.stderr
-    assert repo.output("log", "-1", "--format=%s") == "untrack"
-    assert repo.output("ls-files", "--", "untracked.txt") == ""
-    assert repo.file("untracked.txt").read_text() == "data\n"
-    assert "untracked.txt" in repo.file(".git/info/exclude").read_text()
-
-
-def test_untrack_leaves_an_unrelated_stash_alone(git_repo, run_fish, fish_env) -> None:
-    """A run that stashes nothing must not report or pop an older stash."""
-    repo = git_repo
-    repo.commit_file("keep.txt", "keep\n", "base")
-    repo.commit_file("drop.txt", "data\n", "add drop")
-    repo.file("keep.txt").write_text("stashed\n")
-    repo.run_git("stash", "push", "-m", "unrelated")
-    repo.file("drop.txt").unlink()
-
-    result = run_fish("git-untrack", "drop.txt", cwd=repo.path, env=fish_env, input="y\n")
-
-    assert result.returncode == 0, result.stderr
-    assert "working changes are in stash" not in result.stderr
-    entries = repo.stash_entries()
-    assert len(entries) == 1
-    assert "unrelated" in entries[0]
-    assert repo.file("keep.txt").read_text() == "keep\n"
-
-
 def test_rebranch_commits_prints_the_rewind_before_resetting_the_source(
     git_repo, run_fish, fish_env, tmp_path: Path
 ) -> None:

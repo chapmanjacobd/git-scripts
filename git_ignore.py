@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 
@@ -73,6 +74,68 @@ def normalize(root: Path, cwd: str, argument: str) -> str:
     if argument.endswith("/") and not relative.endswith("/"):
         relative += "/"
     return relative
+
+
+def untrack_and_ignore(
+    root: Path,
+    paths: list[str],
+    target: Path,
+    patterns: list[str],
+    prog: str,
+) -> None:
+    """Untrack *paths*, commit the removal, optionally pull, then ignore them."""
+
+    def run(args: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
+        result = subprocess.run(
+            ["git", *args],
+            cwd=root,
+            text=True,
+            encoding="utf-8",
+            errors="surrogateescape",
+            capture_output=True,
+            check=False,
+        )
+        if check and result.returncode != 0:
+            detail = result.stderr.strip() or f"git {' '.join(args)} failed"
+            raise IgnoreError(detail)
+        return result
+
+    run(["rm", "--cached", "--", *paths])
+    run(["commit", "-m", "untrack"])
+
+    sys.stderr.write(f"{prog}: pull after untracking? [y/N] ")
+    sys.stderr.flush()
+    response = sys.stdin.readline()
+    if response[:1] in ("y", "Y"):
+        before = run(["rev-parse", "--verify", "--quiet", "refs/stash"], check=False)
+        stash_before = before.stdout.strip() if before.returncode == 0 else ""
+        sys.stderr.write(f"{prog}: stashing working changes; find them with: git stash list\n")
+        stash_result = run(
+            ["stash", "push", "--include-untracked", "-m", f"{prog}: before pull"],
+            check=False,
+        )
+        if stash_result.returncode != 0:
+            detail = stash_result.stderr.strip() or "git stash push failed"
+            raise IgnoreError(f"could not stash working changes; nothing was pulled: {detail}")
+        after = run(["rev-parse", "--verify", "--quiet", "refs/stash"], check=False)
+        stash_after = after.stdout.strip() if after.returncode == 0 else ""
+        stash = stash_after if stash_after != stash_before else ""
+        if stash:
+            print(f"{prog}: working changes are in stash {stash}", file=sys.stderr)
+        pull = subprocess.run(["git", "pull"], cwd=root, check=False)
+        if pull.returncode != 0:
+            if stash:
+                print(f"{prog}: pull failed; restoring your changes from stash {stash}", file=sys.stderr)
+            else:
+                print(f"{prog}: pull failed", file=sys.stderr)
+        if stash:
+            pop = run(["stash", "pop"], check=False)
+            if pop.returncode != 0:
+                print(
+                    f"{prog}: could not restore stash {stash}; it is still in 'git stash list'",
+                    file=sys.stderr,
+                )
+    append_patterns(target, patterns)
 
 
 def append_patterns(target: Path, patterns: list[str]) -> None:

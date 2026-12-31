@@ -15,7 +15,10 @@ SCRIPT = Path(__file__).with_name("git-ignore")
 
 
 def run_ignore(
-    repo: GitRepo, *args: str, cwd: Path | None = None
+    repo: GitRepo,
+    *args: str,
+    cwd: Path | None = None,
+    input: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run git-ignore in *repo* or *cwd*."""
     return subprocess.run(
@@ -23,6 +26,7 @@ def run_ignore(
         cwd=cwd if cwd is not None else repo.path,
         env=repo.env,
         text=True,
+        input=input,
         capture_output=True,
         check=False,
     )
@@ -111,6 +115,21 @@ def test_tracked_path_prints_safe_untracking_commands(git_repo: GitRepo) -> None
     path = str(git_repo.file("tracked file.txt"))
     assert result.stdout == (f"git reset -- '{path}'\ngit rm --cached -- '{path}'\n")
     assert git_repo.output("ls-files", "--", "tracked file.txt") == "tracked file.txt"
+
+
+def test_untrack_commits_removal_and_adds_the_shared_ignore(git_repo: GitRepo) -> None:
+    """--untrack removes the tracked path, commits it, and keeps the file."""
+    git_repo.commit_file("keep.txt", "keep\n", "base")
+    git_repo.commit_file("tracked.txt", "data\n", "add tracked")
+
+    result = run_ignore(git_repo, "--untrack", "tracked.txt", input="y\n")
+
+    assert result.returncode == 0, result.stderr
+    assert "working changes are in stash " in result.stderr
+    assert git_repo.output("log", "-1", "--format=%s") == "untrack"
+    assert git_repo.output("ls-files", "--", "tracked.txt") == ""
+    assert git_repo.file("tracked.txt").read_text() == "data\n"
+    assert git_repo.file(".gitignore").read_text() == "/tracked.txt\n"
 
 
 def test_existing_gitignore_content_is_preserved(git_repo: GitRepo) -> None:

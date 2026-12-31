@@ -15,7 +15,10 @@ SCRIPT = Path(__file__).with_name("git-ignore-local")
 
 
 def run_ignore(
-    repo: GitRepo, *args: str, cwd: Path | None = None
+    repo: GitRepo,
+    *args: str,
+    cwd: Path | None = None,
+    input: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run git-ignore-local in *repo* or *cwd*."""
     return subprocess.run(
@@ -23,6 +26,7 @@ def run_ignore(
         cwd=cwd if cwd is not None else repo.path,
         env=repo.env,
         text=True,
+        input=input,
         capture_output=True,
         check=False,
     )
@@ -86,6 +90,51 @@ def test_repeated_arguments_are_not_duplicated(git_repo: GitRepo) -> None:
     assert run_ignore(git_repo, "build/").returncode == 0
     assert run_ignore(git_repo, "build/", "build/").returncode == 0
     assert excluded_lines(git_repo) == ["build/"]
+
+
+def test_untrack_commits_removal_and_excludes_locally(git_repo: GitRepo) -> None:
+    """--untrack removes the tracked path, commits it, and keeps the file."""
+    git_repo.commit_file("keep.txt", "keep\n", "base")
+    git_repo.commit_file("tracked.txt", "data\n", "add tracked")
+
+    result = run_ignore(git_repo, "--untrack", "tracked.txt", input="y\n")
+
+    assert result.returncode == 0, result.stderr
+    assert "working changes are in stash " in result.stderr
+    assert git_repo.output("log", "-1", "--format=%s") == "untrack"
+    assert git_repo.output("ls-files", "--", "tracked.txt") == ""
+    assert git_repo.file("tracked.txt").read_text() == "data\n"
+    assert excluded_lines(git_repo) == ["tracked.txt"]
+
+
+def test_untrack_does_not_exclude_unrelated_untracked_files(git_repo: GitRepo) -> None:
+    """Only the requested paths are added to the local exclude."""
+    git_repo.commit_file("tracked.txt", "data\n", "add tracked")
+    git_repo.file("unrelated.txt").write_text("other\n")
+
+    result = run_ignore(git_repo, "--untrack", "tracked.txt", input="y\n")
+
+    assert result.returncode == 0, result.stderr
+    assert excluded_lines(git_repo) == ["tracked.txt"]
+    assert git_repo.file("unrelated.txt").read_text() == "other\n"
+
+
+def test_untrack_leaves_an_unrelated_stash_alone(git_repo: GitRepo) -> None:
+    """A run that stashes nothing must not report or pop an older stash."""
+    git_repo.commit_file("keep.txt", "keep\n", "base")
+    git_repo.commit_file("drop.txt", "data\n", "add drop")
+    git_repo.file("keep.txt").write_text("stashed\n")
+    git_repo.run_git("stash", "push", "-m", "unrelated")
+    git_repo.file("drop.txt").unlink()
+
+    result = run_ignore(git_repo, "--untrack", "drop.txt", input="y\n")
+
+    assert result.returncode == 0, result.stderr
+    assert "working changes are in stash" not in result.stderr
+    entries = git_repo.stash_entries()
+    assert len(entries) == 1
+    assert "unrelated" in entries[0]
+    assert git_repo.file("keep.txt").read_text() == "keep\n"
 
 
 def test_relative_paths_are_anchored_to_the_repository_root(git_repo: GitRepo) -> None:
