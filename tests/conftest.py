@@ -24,6 +24,14 @@ GIT_IDENTITY = {
 }
 
 
+@pytest.fixture(autouse=True)
+def allow_bare_repository_access(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Allow test helpers to inspect bare repositories with git -C."""
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "safe.bareRepository")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "all")
+
+
 def _safe_module_name(filename: str) -> str:
     """Return a valid module name derived from *filename*."""
     return re.sub(r"\W|^(?=\d)", "_", Path(filename).name)

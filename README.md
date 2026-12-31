@@ -65,7 +65,8 @@ The layout is flat: scripts and their helper modules live together in the reposi
 From the unpacked directory:
 
 ```sh
-python3 -m pytest -q
+python3 -m pip install -e '.[test]'
+python3 -m pytest -n auto -q
 ```
 
 The legacy `.test.sh` suites in `tests/` can also be run directly with `sh`.

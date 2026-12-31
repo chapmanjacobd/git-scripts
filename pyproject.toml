@@ -25,6 +25,16 @@ classifiers = [
 Homepage = "https://github.com/chapmanjacobd/git-scripts"
 Repository = "https://github.com/chapmanjacobd/git-scripts"
 
+[project.optional-dependencies]
+test = [
+    "hypothesis>=6.0",
+    "pytest>=8.0",
+    "pytest-xdist>=3.0",
+]
+lint = [
+    "ruff>=0.8",
+]
+
 [tool.setuptools]
 py-modules = [
     "git_cmd",
