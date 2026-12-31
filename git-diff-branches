@@ -1,6 +1,0 @@
-#!/usr/bin/env fish
-# Diff each remote branch against the working tree (or given paths).
-for branch in (git branch -r | grep -v HEAD | string trim)
-    echo $branch
-    git diff $branch $argv
-end

@@ -1,10 +1,39 @@
-#!/usr/bin/env fish
+#!/usr/bin/env bash
 # Diff the current branch against a base branch (default: git main).
-set -l base_branch (git main)
-set -l diff_args $argv
-if test (count $argv) -gt 0; and not string match -q -- '-*' $argv[1]
-    set base_branch $argv[1]
-    set diff_args $argv[2..-1]
-end
+#
+#   git diff-branch [<base>] [git diff options...]
+#   git diff-branch --name-status       # changed files like the old changed-files
+#   git diff-branch --all [<path>...]   # diff every remote branch vs working tree
+set -euo pipefail
 
-git diff $base_branch...HEAD $diff_args
+all=false
+args=()
+for arg in "$@"; do
+    if [[ $arg == --all ]]; then
+        all=true
+    else
+        args+=("$arg")
+    fi
+done
+
+if $all; then
+    while IFS= read -r branch; do
+        [[ -z $branch ]] && continue
+        printf '%s\n' "$branch"
+        git diff "$branch" "${args[@]}"
+    done < <(git branch -r --format='%(refname:short)' | grep -v HEAD || true)
+    exit 0
+fi
+
+base_branch=$(git main)
+diff_args=("${args[@]}")
+if (( ${#args[@]} > 0 )) && [[ ${args[0]} != -* ]]; then
+    base_branch=${args[0]}
+    diff_args=("${args[@]:1}")
+fi
+
+if (( ${#diff_args[@]} > 0 )); then
+    git diff "$base_branch...HEAD" "${diff_args[@]}"
+else
+    git diff "$base_branch...HEAD"
+fi

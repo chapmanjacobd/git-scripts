@@ -1,4 +1,4 @@
-"""Shared target resolution for git-diff-divergent and git-log-divergent."""
+"""Shared target resolution for git-divergent."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from collections.abc import Sequence
 
 
 class DivergentError(Exception):
-    """A fatal error for git-diff-divergent or git-log-divergent."""
+    """A fatal error for git-divergent."""
 
 
 def die(name: str, message: str) -> None:

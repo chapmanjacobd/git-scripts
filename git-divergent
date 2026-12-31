@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Show the commits that are only on HEAD and only on a target branch."""
+"""Show commits or patches unique to HEAD and to a target branch.
+
+The default log view lists each side's commits and reports merge conflicts.
+Pass --diff to show the patches from both sides instead.
+"""
 
 from __future__ import annotations
 
@@ -13,26 +17,10 @@ from git_io import configure_stdio
 
 configure_stdio()
 
-NAME = "git log-divergent"
+NAME = "git divergent"
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = sys.argv[1:] if argv is None else list(argv)
-
-    graph = False
-    target = ""
-    for arg in args:
-        if arg in ("-g", "--graph"):
-            graph = True
-        elif arg.startswith("-"):
-            print(f"{NAME}: unknown option: {arg}", file=sys.stderr)
-            return 1
-        elif target:
-            print(f"{NAME}: unexpected argument: {arg}", file=sys.stderr)
-            return 1
-        else:
-            target = arg
-
+def run_log(target: str, graph: bool) -> int:
     try:
         branch_result = git(["rev-parse", "--abbrev-ref", "HEAD"])
         if branch_result.returncode != 0:
@@ -69,7 +57,10 @@ def main(argv: list[str] | None = None) -> int:
 
         print(f"{branch} vs {target}: {ahead_unique} ahead, {behind_unique} behind")
         if ahead != ahead_unique or behind != behind_unique:
-            print(f"  ({ahead} ahead, {behind} behind counting commits whose " "patch is already on the other side)")
+            print(
+                f"  ({ahead} ahead, {behind} behind counting commits whose "
+                "patch is already on the other side)"
+            )
         merge_base = git(["-P", "log", "-1", "--format=%h %s", base])
         print(f"merge base: {text(merge_base.stdout)}")
 
@@ -141,7 +132,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if merge_tree.returncode != 1:
             print(
-                f"\nMerge: check failed, git merge-tree exited " f"{merge_tree.returncode}:\n{output}",
+                f"\nMerge: check failed, git merge-tree exited "
+                f"{merge_tree.returncode}:\n{output}",
                 file=sys.stderr,
             )
             return 0
@@ -162,6 +154,107 @@ def main(argv: list[str] | None = None) -> int:
     except DivergentError as error:
         print(error, file=sys.stderr)
         return 1
+
+
+def run_diff(target: str, extra: list[str]) -> int:
+    try:
+        branch_result = git(["rev-parse", "--abbrev-ref", "HEAD"])
+        if branch_result.returncode != 0:
+            sys.stderr.buffer.write(branch_result.stderr)
+            return branch_result.returncode
+        branch = text(branch_result.stdout)
+
+        target = resolve_target(NAME, branch, target or None)
+
+        counts = git(
+            [
+                "rev-list",
+                "--left-right",
+                "--cherry-pick",
+                "--count",
+                f"{target}...HEAD",
+            ]
+        )
+        if counts.returncode != 0:
+            sys.stderr.buffer.write(counts.stderr)
+            return counts.returncode
+        behind, ahead = (int(value) for value in text(counts.stdout).split())
+
+        print(f"{branch} vs {target}: {ahead} ahead, {behind} behind\n")
+
+        if ahead == 0 and behind == 0:
+            raw = git(["rev-list", "--left-right", "--count", f"{target}...HEAD"])
+            if raw.returncode != 0:
+                sys.stderr.buffer.write(raw.stderr)
+                return raw.returncode
+            behind_raw, ahead_raw = (int(v) for v in text(raw.stdout).split())
+            if ahead_raw == 0 and behind_raw == 0:
+                print("Nothing divergent.")
+            else:
+                print("No unique commits; the sides differ only by patch-equivalent commits.")
+            return 0
+
+        def show_side(label: str, count: int, side: str, side_extra: list[str]) -> int:
+            if count == 0:
+                print(f"{label}: none\n")
+                return 0
+            print(f"{label} ({count}):\n")
+            sys.stdout.flush()
+            result = git(
+                [
+                    "-P",
+                    "log",
+                    "--reverse",
+                    "-p",
+                    "--cherry-pick",
+                    side,
+                    f"{target}...HEAD",
+                    *side_extra,
+                ],
+                capture=False,
+            )
+            if result.returncode != 0:
+                return result.returncode
+            print()
+            return 0
+
+        rc = show_side(f"Only on {target}", behind, "--left-only", extra)
+        if rc != 0:
+            return rc
+        return show_side(f"Only on {branch}", ahead, "--right-only", extra)
+    except DivergentError as error:
+        print(error, file=sys.stderr)
+        return 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else list(argv)
+    mode = "log"
+    graph = False
+    target = ""
+    extra: list[str] = []
+    for arg in args:
+        if arg == "--diff":
+            mode = "diff"
+        elif arg == "--log":
+            mode = "log"
+        elif arg in ("-g", "--graph"):
+            graph = True
+        elif arg.startswith("-"):
+            extra.append(arg)
+        elif not target:
+            target = arg
+        elif mode == "diff":
+            extra.append(arg)
+        else:
+            print(f"{NAME}: unexpected argument: {arg}", file=sys.stderr)
+            return 1
+    if mode == "diff":
+        return run_diff(target, extra)
+    if extra:
+        print(f"{NAME}: unknown option: {extra[0]}", file=sys.stderr)
+        return 1
+    return run_log(target, graph)
 
 
 if __name__ == "__main__":

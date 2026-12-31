@@ -1,7 +1,7 @@
 #!/usr/bin/env pytest
 # 0BSD (BSD Zero Clause)
 
-"""Tests for git-worktree-merge."""
+"""Tests for git wt merge."""
 
 from __future__ import annotations
 
@@ -12,9 +12,10 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+
 from conftest import GitRepo
 
-SCRIPT = Path(__file__).with_name("git-worktree-merge")
+SCRIPT = Path(__file__).with_name("git-wt")
 
 
 def run(
@@ -22,9 +23,9 @@ def run(
     *args: str,
     cwd: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run git-worktree-merge in *repo* or *cwd*."""
+    """Run git wt merge in *repo* or *cwd*."""
     return subprocess.run(
-        [sys.executable, str(SCRIPT), *args],
+        [sys.executable, str(SCRIPT), "merge", *args],
         cwd=cwd or repo.path,
         text=True,
         capture_output=True,

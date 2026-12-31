@@ -1,3 +1,46 @@
 #!/usr/bin/env fish
-# List tracked files.
+# List tracked files, or ignored untracked files with --ignored.
+#
+#   git ls [--ignored] [--status <letter>] [git ls-files args...]
+set -l mode files
+set -l status_letter ''
+if set -q argv[1]
+    while set -q argv[1]
+        switch $argv[1]
+            case --ignored
+                set mode ignored
+                set -e argv[1]
+            case --status
+                set -e argv[1]
+                if not set -q argv[1]
+                    echo 'git ls: --status needs a value' >&2
+                    return 2
+                end
+                set status_letter $argv[1]
+                set -e argv[1]
+            case --
+                set -e argv[1]
+                break
+            case '-*'
+                break
+            case '*'
+                break
+        end
+    end
+end
+
+if test "$mode" = ignored
+    git ls-files --others --ignored --exclude-standard $argv
+    return
+end
+
+if test -n "$status_letter"
+    git ls-files -v $argv | while read -l line
+        if test (string sub -l 1 -- "$line") = "$status_letter"
+            string sub -s 3 -- "$line"
+        end
+    end
+    return
+end
+
 git ls-files $argv

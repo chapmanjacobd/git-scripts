@@ -8,6 +8,7 @@ set -l usage 'Usage: git files [options] [<commit>|<range>] [-- <pathspec>]
 
 Options:
   --class=<letters>       Status letters to include (default: AM); !! means ignored
+  --xy=<XY>               Match an exact two-letter git status pair (e.g. MM)
   --field=old|new|both    Path for renames/copies (default: new)
   --staged                Match the index side of git status
   --unstaged              Match the worktree side of git status
@@ -18,6 +19,7 @@ Options:
   -h, --help'
 
 set -l class AM
+set -l xy ''
 set -l field new
 set -l dimension both
 set -l mode auto
@@ -28,6 +30,8 @@ while set -q argv[1]
     switch $argv[1]
         case '--class=*'
             set class (string replace -- '--class=' '' $argv[1])
+        case '--xy=*'
+            set xy (string replace -- '--xy=' '' $argv[1])
         case --class
             set -e argv[1]
             if not set -q argv[1]
@@ -35,6 +39,13 @@ while set -q argv[1]
                 return 2
             end
             set class $argv[1]
+        case --xy
+            set -e argv[1]
+            if not set -q argv[1]
+                echo 'git files: --xy needs a value' >&2
+                return 2
+            end
+            set xy $argv[1]
         case '--field=*'
             set field (string replace -- '--field=' '' $argv[1])
         case --field
@@ -182,7 +193,11 @@ while test $i -le (count $entries)
     end
 
     set -l matched 0
-    if test "$class" = unmerged
+    if test -n "$xy"
+        if test "$x$y" = "$xy"
+            set matched 1
+        end
+    else if test "$class" = unmerged
         if contains -- "$x$y" DD AU UD UA DU AA UU
             set matched 1
         end
