@@ -92,7 +92,9 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             total += delta
             sys.stdout.buffer.write(f"{delta}\t".encode("ascii") + path + b"\n")
-        process.wait()
+        returncode = process.wait()
+        if returncode != 0:
+            return returncode
         sys.stdout.buffer.write(f"total {total}\n".encode("ascii"))
         return 0
     except ProcessError as error:

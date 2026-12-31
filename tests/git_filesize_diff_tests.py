@@ -67,6 +67,17 @@ def test_cached_compares_index_with_commit(git_repo: GitRepo) -> None:
     assert result.stdout == "4\tc.txt\ntotal 4\n"
 
 
+def test_diff_failure_does_not_report_success_total(git_repo: GitRepo) -> None:
+    """A diff failure is returned without printing a successful total."""
+    head = git_repo.commit_file("a.txt", "a\n", "one")
+
+    result = run(git_repo, head, "--", ":(invalid)path")
+
+    assert result.returncode != 0
+    assert "total " not in result.stdout
+    assert "Invalid pathspec magic" in result.stderr
+
+
 def test_no_arguments_prints_usage(git_repo: GitRepo) -> None:
     """Running without arguments is a usage error."""
     result = run(git_repo)
