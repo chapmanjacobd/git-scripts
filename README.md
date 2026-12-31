@@ -9,8 +9,8 @@ Project home: <https://github.com/chapmanjacobd/git-scripts>
 ## Install
 
 ```sh
-pip install git-tui
-# or: uv tool install git-tui
+pip install git+https://github.com/chapmanjacobd/git-scripts
+# or: uv tool install git+https://github.com/chapmanjacobd/git-scripts
 ```
 
 Then use the scripts as Git subcommands:

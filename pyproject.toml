@@ -3,7 +3,7 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "git-tui"
+name = "git-scripts"
 version = "0.1.0"
 description = "Small Git workflow commands for reviewing, fixing, inspecting, and rearranging history."
 readme = "README.md"
