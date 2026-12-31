@@ -10,9 +10,7 @@ import subprocess
 from conftest import GitRepo
 
 
-def run(
-    git_repo: GitRepo, run_script, *args: str
-) -> subprocess.CompletedProcess[str]:
+def run(git_repo: GitRepo, run_script, *args: str) -> subprocess.CompletedProcess[str]:
     """Run git-file-history in *git_repo*."""
     return run_script(
         "git-file-history",
@@ -22,7 +20,9 @@ def run(
     )
 
 
-def test_help_is_available_with_short_and_long_options(git_repo: GitRepo, run_script) -> None:
+def test_help_is_available_with_short_and_long_options(
+    git_repo: GitRepo, run_script
+) -> None:
     """Both help options print usage without invoking Git."""
     for option in ("-h", "--help"):
         result = run(git_repo, run_script, option)

@@ -89,9 +89,7 @@ def cleanup_scratch_worktree(scratch: str) -> None:
     )
     if registrations.returncode != 0:
         detail = (
-            f": {registrations.stderr.strip()}"
-            if registrations.stderr.strip()
-            else ""
+            f": {registrations.stderr.strip()}" if registrations.stderr.strip() else ""
         )
         print(
             f"git merge-or-rebase: could not verify scratch worktree registration{detail}",

@@ -330,11 +330,14 @@ def test_push_failure_leaves_local_public_ref_and_published_state_unchanged(
 
     after_ref = bare_git(public, "rev-parse", "--verify", "refs/heads/main")
     assert after_ref.returncode == before_ref.returncode
-    assert state_rows(
-        gp,
-        git_repo,
-        "SELECT path, public_blob, public_commit FROM published ORDER BY path",
-    ) == before_state
+    assert (
+        state_rows(
+            gp,
+            git_repo,
+            "SELECT path, public_blob, public_commit FROM published ORDER BY path",
+        )
+        == before_state
+    )
     assert "push to origin/main failed" in capsys.readouterr().err
 
 

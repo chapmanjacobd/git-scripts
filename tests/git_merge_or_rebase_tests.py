@@ -119,14 +119,16 @@ def test_rebase_cleanup_failures_are_reported_without_failing_rebase(
         '  echo "simulated worktree prune failure" >&2\n'
         "  exit 1\n"
         "fi\n"
-        f"exec {shlex.quote(real_git)} \"$@\"\n"
+        f'exec {shlex.quote(real_git)} "$@"\n'
     )
     fake_git.chmod(0o755)
     env = repo.env
     env["FAIL_WORKTREE_ACTION"] = failed_action
     env["PATH"] = f"{fake_bin}:{env['PATH']}"
 
-    result = run_script("git-merge-or-rebase", "target", "--no-fetch", cwd=repo.path, env=env)
+    result = run_script(
+        "git-merge-or-rebase", "target", "--no-fetch", cwd=repo.path, env=env
+    )
 
     assert result.returncode == 0, result.stderr
     assert expected_message in result.stderr
