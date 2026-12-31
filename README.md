@@ -188,7 +188,7 @@ BSD Zero Clause (0BSD)
 | `git remote-ssh` | Rewrite a GitHub, GitLab, or Bitbucket origin URL from HTTPS to SSH. |
 | `git remote-use-https` | Update the origin remote URL to use https:// instead of git@. |
 | `git restore-modified` | Show the diff and discard unstaged modifications to tracked files. |
-| `git rm-staged` | Reverse the staged diff in the working tree. |
+| `git rm-staged` | Stash staged changes by default, or explicitly unstage or discard them. |
 | `git same` | Exit 0 when two refs have the same content, regardless of history. git same HEAD 7038c1b       # same tree as that commit? |
 | `git select-commit` | Pick a commit with fzf, skipping fixup, squash, and amend commits. |
 | `git serve` | Remove origin and allow pushes into the current repository. |

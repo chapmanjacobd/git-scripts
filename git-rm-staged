@@ -1,29 +1,143 @@
 #!/usr/bin/env python3
 # 0BSD (BSD Zero Clause)
 
-"""Reverse the staged diff in the working tree."""
+"""Safely stash, unstage, or discard staged changes."""
 
 from __future__ import annotations
 
+import argparse
 import subprocess
 import sys
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Run the command-line interface."""
-    _ = argv
-    diff = subprocess.run(
-        ["git", "diff", "--cached"],
+def argument_parser() -> argparse.ArgumentParser:
+    """Return the command-line argument parser."""
+    parser = argparse.ArgumentParser(
+        description=(
+            "Safely remove staged changes. By default, staged changes are "
+            "saved in a new stash."
+        )
+    )
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
+        "--unstage",
+        action="store_true",
+        help="remove staged status while leaving worktree content unchanged",
+    )
+    modes.add_argument(
+        "--discard",
+        action="store_true",
+        help="discard staged changes while preserving unstaged changes",
+    )
+    return parser
+
+
+def has_staged_changes() -> tuple[bool, int]:
+    """Return whether the repository has staged changes and any Git error."""
+    repository = subprocess.run(
+        ["git", "rev-parse", "--git-dir"],
+        stdout=subprocess.DEVNULL,
+        check=False,
+    )
+    if repository.returncode != 0:
+        return False, repository.returncode
+    result = subprocess.run(
+        ["git", "diff", "--cached", "--quiet"],
+        check=False,
+    )
+    if result.returncode == 0:
+        return False, 0
+    if result.returncode == 1:
+        return True, 0
+    return False, result.returncode
+
+
+def staged_patch() -> tuple[bytes | None, int]:
+    """Return a binary-safe staged patch and any Git error."""
+    result = subprocess.run(
+        ["git", "diff", "--cached", "--binary", "--full-index"],
         stdout=subprocess.PIPE,
         check=False,
     )
-    if diff.returncode != 0:
-        return diff.returncode
-    return subprocess.run(
-        ["git", "apply", "--reverse"],
-        input=diff.stdout,
+    if result.returncode != 0:
+        return None, result.returncode
+    return result.stdout, 0
+
+
+def check_staged_patch_is_safe(patch: bytes) -> int:
+    """Refuse staged changes that cannot be removed without losing edits."""
+    result = subprocess.run(
+        ["git", "apply", "--reverse", "--check"],
+        input=patch,
         check=False,
-    ).returncode
+    )
+    if result.returncode == 0:
+        return 0
+    print(
+        "git-rm-staged: staged and unstaged changes overlap; "
+        "refusing to risk unstaged work",
+        file=sys.stderr,
+    )
+    return result.returncode
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = argument_parser().parse_args(argv)
+
+    staged, error = has_staged_changes()
+    if error:
+        return error
+    if not staged:
+        print("git-rm-staged: no staged changes", file=sys.stderr)
+        return 0
+
+    if args.unstage:
+        return subprocess.run(["git", "reset"], check=False).returncode
+
+    patch, error = staged_patch()
+    if error:
+        return error
+    assert patch is not None
+    error = check_staged_patch_is_safe(patch)
+    if error:
+        return error
+
+    if args.discard:
+        stash = subprocess.run(
+            ["git", "stash", "push", "--staged", "--message", "git-rm-staged"],
+            check=False,
+        )
+        if stash.returncode != 0:
+            return stash.returncode
+        dropped = subprocess.run(
+            ["git", "stash", "drop", "stash@{0}"],
+            check=False,
+        )
+        if dropped.returncode != 0:
+            print(
+                "git-rm-staged: could not remove the temporary stash; "
+                "staged changes remain recoverable",
+                file=sys.stderr,
+            )
+            return dropped.returncode
+        print(
+            "git-rm-staged: discarded staged changes and kept unstaged changes",
+            file=sys.stderr,
+        )
+        return 0
+
+    stashed = subprocess.run(
+        ["git", "stash", "push", "--staged", "--message", "git-rm-staged"],
+        check=False,
+    )
+    if stashed.returncode == 0:
+        print(
+            "git-rm-staged: staged changes stashed; recover with "
+            "`git stash pop`",
+            file=sys.stderr,
+        )
+    return stashed.returncode
 
 
 if __name__ == "__main__":
