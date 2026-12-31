@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "git-scripts"
-version = "0.1.0"
+version = "0.1.1"
 description = "Small Git workflow commands for reviewing, fixing, inspecting, and rearranging history."
 readme = "README.md"
 requires-python = ">=3.11"
