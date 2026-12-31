@@ -2,7 +2,7 @@
 
 Small Git workflow commands for reviewing, fixing, inspecting, and rearranging history.
 
-The project contains 116 executable `git-*` commands, the `gitconfig.format` helper, 6 shared Python helper modules, and the self-contained test suite.
+The project contains 116 executable `git-*` commands, the `gitconfig.format` helper, 7 shared Python helper modules, and the self-contained test suite.
 
 Project home: <https://github.com/chapmanjacobd/git-scripts>
 
@@ -24,13 +24,12 @@ git conflicts
 git edit
 ```
 
-The layout is flat: scripts and their helper modules live together in the repository root, so the Python helpers import without installation. To keep the commands available permanently, add the `export` line to your shell startup file or symlink the scripts into a directory already on `PATH`.
+The layout is flat: scripts and their helper modules live together in the repository root, so the Python helpers import without installation. Tests live in the `tests/` subdirectory. To keep the commands available permanently, add the `export` line to your shell startup file or symlink the scripts into a directory already on `PATH`.
 
 ## Requirements
 
 - Git
-- Python 3.11+ for the Python commands
-- Fish for the Fish commands
+- Python 3.11+ for the commands
 - Optional, depending on the commands used: `curl`, `difft`, `fzf`, `delta`, `gh`, `git-imerge`, and `less`
 
 ## Highlights
@@ -56,7 +55,7 @@ From the unpacked directory:
 python3 -m pytest -q
 ```
 
-Some tests require `fish`; they skip when it is unavailable.
+The legacy `.test.sh` suites in `tests/` can also be run directly with `sh`.
 
 ## License
 
