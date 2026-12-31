@@ -176,6 +176,18 @@ def test_get_diff_line_modified(git_repo) -> None:
     assert wip.get_diff_line(staged_args(), "file.txt") == ("Modified text to 'hello worlds'")
 
 
+def test_get_diff_line_keeps_content_starting_with_diff_markers(git_repo) -> None:
+    """Added or deleted text that looks like a file header is still included."""
+    repo = git_repo
+    repo.commit_file("file.txt", "-- old marker\n", "base")
+    repo.file("file.txt").write_text("++ new marker\n")
+    repo.run_git("add", "file.txt")
+
+    assert wip.get_diff_line(staged_args(), "file.txt") == (
+        "Added text '++ new marker'; Deleted text '-- old marker'"
+    )
+
+
 def test_get_diff_line_failure() -> None:
     """A failed git command returns None."""
     assert wip.get_diff_line(staged_args(staged=False, commit_hash="does-not-exist"), "file.txt") is None
@@ -189,7 +201,13 @@ def test_get_diff_line_failure() -> None:
             "x" * 130,
             {"added": 3, "deleted": 1},
             "dir/file.txt",
-            "file.txt: 3 lines added, 1 lines deleted",
+            "file.txt: 3 lines added, 1 line deleted",
+        ),
+        (
+            "x" * 130,
+            {"added": 1, "deleted": 1},
+            "dir/file.txt",
+            "file.txt: 1 line added, 1 line deleted",
         ),
         ("x" * 130, {"added": 2}, "file.txt", "file.txt: 2 lines added"),
         ("x" * 130, {"deleted": 4}, "file.txt", "file.txt: 4 lines deleted"),
@@ -211,6 +229,23 @@ def test_format_files_for_message_groups_large_folders() -> None:
     assert wip.format_files_for_message(["a/1.py", "a/2.py", "a/3.py", "a/4.py"]) == "4 files in a"
     assert wip.format_files_for_message(["a/x.py", "b/y.py"]) == "x.py, y.py"
     assert wip.format_files_for_message(["1.py", "2.py", "3.py", "4.py"]) == ("4 files in .")
+
+
+def test_format_files_for_message_disambiguates_duplicate_basenames() -> None:
+    """Duplicate basenames keep enough path to tell the files apart."""
+    assert wip.format_files_for_message(["a/x.py", "b/x.py"]) == "a/x.py, b/x.py"
+    assert wip.format_files_for_message(["a/x.py", "a/y.py", "b/y.py"]) == (
+        "x.py, a/y.py, b/y.py"
+    )
+
+
+def test_format_renames_for_message_keeps_folders_when_needed() -> None:
+    """Renames in the same folder use basenames; cross-folder renames stay clear."""
+    assert wip.format_renames_for_message(["a/old.py -> a/new.py"]) == "old.py -> new.py"
+    assert wip.format_renames_for_message(["a/old.py -> b/new.py"]) == "a/old.py -> b/new.py"
+    assert wip.format_renames_for_message(["a/old.py -> a/new.py", "b/old.py -> b/new.py"]) == (
+        "a/old.py -> a/new.py, b/old.py -> b/new.py"
+    )
 
 
 def test_build_commit_message_covers_all_statuses(monkeypatch) -> None:
@@ -246,6 +281,95 @@ def test_build_commit_message_empty(monkeypatch) -> None:
     """No changes produce no message."""
     monkeypatch.setattr(wip, "get_diff", lambda args: {})
     assert wip.build_commit_message(staged_args()) == ""
+
+
+def test_build_commit_message_copies_and_typechanges(monkeypatch) -> None:
+    """Copies and type changes are described, not dropped or mislabeled."""
+    mapping = {
+        "C100": ["src.py -> dst.py"],
+        "T": ["script.sh"],
+    }
+    monkeypatch.setattr(wip, "get_diff", lambda args: mapping)
+    assert wip.build_commit_message(staged_args()) == (
+        "Type changed script.sh; Copied src.py -> dst.py"
+    )
+
+
+def test_get_diff_parses_copy_status(git_repo) -> None:
+    """Copy entries consume both paths without corrupting the next status."""
+    repo = git_repo
+    repo.run_git("config", "diff.renames", "copies")
+    repo.commit_file("src.txt", "one\ntwo\nthree\nfour\nfive\n", "base")
+    repo.file("copy.txt").write_text("one\ntwo\nthree\nfour\nfive\n")
+    repo.file("src.txt").write_text("one\ntwo\nthree\nfour\nfive\nsix\n")
+    repo.run_git("add", "-A")
+
+    diff = wip.get_diff(staged_args())
+
+    assert dict(diff) == {
+        "C100": ["src.txt -> copy.txt"],
+        "M": ["src.txt"],
+    }
+
+
+def test_root_commit_diff(git_repo) -> None:
+    """A root commit is compared against the empty tree."""
+    repo = git_repo
+    repo.commit_file("root.txt", "first line\n", "root")
+
+    diff = wip.get_diff(staged_args(staged=False, commit_hash="HEAD"))
+
+    assert dict(diff) == {"A": ["root.txt"]}
+    assert wip.get_diff_line(staged_args(staged=False, commit_hash="HEAD"), "root.txt") == (
+        "Added text 'first line'"
+    )
+    assert wip.get_diff_stats(staged_args(staged=False, commit_hash="HEAD"), "root.txt") == {
+        "added": 1,
+        "deleted": 0,
+    }
+
+
+def test_staged_diff_from_subdirectory_with_space_in_name(git_repo, monkeypatch) -> None:
+    """Paths are resolved from the repository root even with spaces."""
+    repo = git_repo
+    repo.commit_file("sub/placeholder", "", "base")
+    repo.file("root file.txt").write_text("hello world\n")
+    repo.run_git("add", "root file.txt")
+    repo.run_git("commit", "-m", "add file")
+    repo.file("root file.txt").write_text("hello worlds\n")
+    repo.run_git("add", "root file.txt")
+    monkeypatch.chdir(repo.file("sub"))
+
+    assert wip.get_diff_line(staged_args(), "root file.txt") == (
+        "Modified text to 'hello worlds'"
+    )
+    assert wip.get_diff_stats(staged_args(), "root file.txt") == {
+        "added": 1,
+        "deleted": 1,
+    }
+
+
+def test_build_commit_message_pure_rename(git_repo) -> None:
+    """A staged rename is reported as a rename, not as added text."""
+    repo = git_repo
+    repo.commit_file("old.txt", "content\n", "base")
+    repo.run_git("mv", "old.txt", "new.txt")
+
+    assert wip.build_commit_message(staged_args()) == "Renamed old.txt -> new.txt"
+
+
+def test_build_commit_message_rename_with_edit(git_repo) -> None:
+    """A rename with a small edit reports the edited line."""
+    repo = git_repo
+    lines = "".join(f"line {number}\n" for number in range(1, 9))
+    repo.commit_file("old.txt", lines, "base")
+    repo.run_git("mv", "old.txt", "new.txt")
+    repo.file("new.txt").write_text(lines.replace("line 8", "line 8x"))
+    repo.run_git("add", "-A")
+
+    assert wip.build_commit_message(staged_args()) == (
+        "new.txt: Modified text to 'line 8x'"
+    )
 
 
 def test_main_staged(git_repo, monkeypatch, capsys) -> None:

@@ -195,7 +195,7 @@ BSD Zero Clause (0BSD), see `LICENSE`. Third-party scripts and personal host-spe
 | `git undelete-something` | Pick a deleted file with fzf and restore it from the commit before deletion. |
 | `git unpushed` | List commits on local branches that are not on any remote. |
 | `git upstream` | Set the upstream of a local branch to origin/<branch>. |
-| `git wip-message` | Suggested usage: git commit -m "$(git wip-message --staged)" |
+| `git wip-message` | Suggest a commit message from staged changes or a commit (default: HEAD). git commit -m "$(git wip-message --staged)" |
 | `git worktree-clean` | Remove every linked worktree that git will remove without --force, then switch the main checkout to the default branch. Prints the main chec |
 | `git worktree-create` | Create a branch in a new linked worktree under ~/.git-worktrees and print the worktree path on stdout so callers can cd into it. |
 | `git worktree-delete` | Delete worktrees. From the main checkout, multi-select linked worktrees with fzf. From inside a linked worktree, force-remove that worktree. |
