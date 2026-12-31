@@ -737,13 +737,6 @@ def publish_push(root, remote_name=None, branch=None, dry_run=False):
         return 0
 
     commit = create_public_commit(root, public, tree, remote_tip)
-    result = git(
-        root,
-        ["--git-dir", str(public), "update-ref", f"refs/heads/{remote.branch}", commit],
-    )
-    if result.returncode != 0:
-        raise PublishError(result.stderr.strip() or "could not update public branch")
-
     argv = ["git", "--git-dir", str(public), "push"]
     if remote_tip:
         argv.append(f"--force-with-lease=refs/heads/{remote.branch}:{remote_tip}")
@@ -761,7 +754,23 @@ def publish_push(root, remote_name=None, branch=None, dry_run=False):
             f"push to {remote.name}/{remote.branch} failed: " f"{result.stderr.strip() or result.stdout.strip()}"
         )
 
-    update_published(root, approved, commit)
+    result = git(
+        root,
+        ["--git-dir", str(public), "update-ref", f"refs/heads/{remote.branch}", commit],
+    )
+    if result.returncode != 0:
+        raise PublishError(
+            f"push to {remote.name}/{remote.branch} succeeded, but could not update "
+            f"the local public branch: {result.stderr.strip() or result.stdout.strip()}"
+        )
+
+    try:
+        update_published(root, approved, commit)
+    except (OSError, sqlite3.Error) as exc:
+        raise PublishError(
+            f"push to {remote.name}/{remote.branch} succeeded, but could not update "
+            f"published state: {exc}"
+        ) from exc
     print(f"published {len(changes)} file(s) to {remote.name}/{remote.branch}")
     return 0
 

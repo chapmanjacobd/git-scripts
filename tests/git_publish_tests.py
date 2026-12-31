@@ -299,6 +299,45 @@ def test_each_push_batch_is_one_commit_and_updates_published_files(
     ]
 
 
+def test_push_failure_leaves_local_public_ref_and_published_state_unchanged(
+    gp,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys,
+) -> None:
+    """A failed push does not advance the local public branch or state."""
+    remote = make_remote(git_repo, tmp_path)
+    git_repo.commit_file("a.txt", "alpha\n", "a")
+    assert gp.main(["init", str(remote)]) == 0
+    assert review(gp, monkeypatch, "y\nq\n") == 0
+    capsys.readouterr()
+
+    public = gp.public_repo_path(git_repo.path)
+    before_state = state_rows(
+        gp,
+        git_repo,
+        "SELECT path, public_blob, public_commit FROM published ORDER BY path",
+    )
+    before_ref = bare_git(public, "rev-parse", "--verify", "refs/heads/main")
+    assert before_ref.returncode != 0
+
+    hook = remote / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+
+    assert gp.main(["push"]) != 0
+
+    after_ref = bare_git(public, "rev-parse", "--verify", "refs/heads/main")
+    assert after_ref.returncode == before_ref.returncode
+    assert state_rows(
+        gp,
+        git_repo,
+        "SELECT path, public_blob, public_commit FROM published ORDER BY path",
+    ) == before_state
+    assert "push to origin/main failed" in capsys.readouterr().err
+
+
 def test_reapproving_changed_content_updates_public_file(
     gp,
     git_repo: GitRepo,
