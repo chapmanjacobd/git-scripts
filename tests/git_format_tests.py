@@ -1,6 +1,6 @@
 #!/usr/bin/env pytest
 
-"""Tests for ``gitconfig.format``."""
+"""Tests for ``git-format``."""
 
 import pytest
 from hypothesis import HealthCheck, given, settings
@@ -26,8 +26,8 @@ CONFIG_TEXT = st.lists(LINE, max_size=8).map("\n".join)
 
 
 @pytest.fixture
-def gitconfig(load_script):
-    return load_script("gitconfig.format")
+def gitformat(load_script):
+    return load_script("git-format")
 
 
 @pytest.mark.parametrize(
@@ -44,8 +44,8 @@ def gitconfig(load_script):
         ("[core] ; note", "[core] ; note"),
     ],
 )
-def test_normalize_header(gitconfig, header, expected):
-    assert gitconfig.normalize_header(header) == expected
+def test_normalize_header(gitformat, header, expected):
+    assert gitformat.normalize_header(header) == expected
 
 
 @pytest.mark.parametrize(
@@ -58,9 +58,9 @@ def test_normalize_header(gitconfig, header, expected):
         "[core] no comment marker",
     ],
 )
-def test_normalize_header_rejects_invalid_headers(gitconfig, header):
+def test_normalize_header_rejects_invalid_headers(gitformat, header):
     with pytest.raises(ValueError):
-        gitconfig.normalize_header(header)
+        gitformat.normalize_header(header)
 
 
 @pytest.mark.parametrize(
@@ -82,16 +82,16 @@ def test_normalize_header_rejects_invalid_headers(gitconfig, header):
         ("[core]\nkey =\n", "[core]\n\tkey =\n"),
     ],
 )
-def test_format_text(gitconfig, source, expected):
-    assert gitconfig.format_text(source) == expected
+def test_format_text(gitformat, source, expected):
+    assert gitformat.format_text(source) == expected
 
 
-def test_format_text_is_idempotent(gitconfig):
+def test_format_text_is_idempotent(gitformat):
     source = "[Core]\n  Key=value   \n\n\nbare\n[remote.origin]\nurl = https://x\n"
 
-    once = gitconfig.format_text(source)
+    once = gitformat.format_text(source)
 
-    assert gitconfig.format_text(once) == once
+    assert gitformat.format_text(once) == once
 
 
 @given(CONFIG_TEXT)
@@ -100,62 +100,62 @@ def test_format_text_is_idempotent(gitconfig):
     deadline=None,
     suppress_health_check=[HealthCheck.function_scoped_fixture],
 )
-def test_format_text_round_trip(gitconfig, source):
-    once = gitconfig.format_text(source)
+def test_format_text_round_trip(gitformat, source):
+    once = gitformat.format_text(source)
 
-    assert gitconfig.format_text(once) == once
+    assert gitformat.format_text(once) == once
 
 
-def test_semantic_dump_uses_git_config(gitconfig, tmp_path):
+def test_semantic_dump_uses_git_config(gitformat, tmp_path):
     path = tmp_path / "config"
     path.write_text("[core]\nrepositoryformatversion = 0\nbare = false\n")
 
-    dump = gitconfig.semantic_dump(path)
+    dump = gitformat.semantic_dump(path)
 
     assert b"core.repositoryformatversion\n0\x00" in dump
     assert b"core.bare\nfalse\x00" in dump
 
 
-def test_main_check_leaves_already_formatted_file_alone(gitconfig, tmp_path, capsys):
+def test_main_check_leaves_already_formatted_file_alone(gitformat, tmp_path, capsys):
     path = tmp_path / "config"
     path.write_text("[core]\n\tkey = value\n")
 
-    assert gitconfig.main(["--check", str(path)]) == 0
+    assert gitformat.main(["--check", str(path)]) == 0
     assert capsys.readouterr().out == ""
     assert path.read_text() == "[core]\n\tkey = value\n"
 
 
-def test_main_formats_representation_without_changing_semantics(gitconfig, tmp_path, capsys):
+def test_main_formats_representation_without_changing_semantics(gitformat, tmp_path, capsys):
     path = tmp_path / "config"
     path.write_text("[Core]\nKey=Value\n")
-    before = gitconfig.semantic_dump(path)
+    before = gitformat.semantic_dump(path)
 
-    assert gitconfig.main([str(path)]) == 0
+    assert gitformat.main([str(path)]) == 0
 
     assert path.read_text() == "[core]\n\tkey = Value\n"
-    assert gitconfig.semantic_dump(path) == before
+    assert gitformat.semantic_dump(path) == before
     assert f"formatted {path}" in capsys.readouterr().out
 
 
-def test_main_check_reports_pending_representation_change(gitconfig, tmp_path, capsys):
+def test_main_check_reports_pending_representation_change(gitformat, tmp_path, capsys):
     path = tmp_path / "config"
     path.write_text("[Core]\nKey=Value\n")
-    before = gitconfig.semantic_dump(path)
+    before = gitformat.semantic_dump(path)
 
-    assert gitconfig.main(["--check", str(path)]) == 1
+    assert gitformat.main(["--check", str(path)]) == 1
 
     assert path.read_text() == "[Core]\nKey=Value\n"
-    assert gitconfig.semantic_dump(path) == before
+    assert gitformat.semantic_dump(path) == before
     diff = capsys.readouterr().out
     assert "-[Core]" in diff
     assert "+[core]" in diff
 
 
-def test_main_refuses_to_change_meaning(gitconfig, tmp_path, capsys):
+def test_main_refuses_to_change_meaning(gitformat, tmp_path, capsys):
     path = tmp_path / "config"
     path.write_text("[Remote.Origin]\nurl = https://example.com\n")
 
-    assert gitconfig.main(["--check", str(path)]) == 2
+    assert gitformat.main(["--check", str(path)]) == 2
 
     assert path.read_text() == "[Remote.Origin]\nurl = https://example.com\n"
     assert "REFUSING to format" in capsys.readouterr().err

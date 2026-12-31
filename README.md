@@ -2,7 +2,7 @@
 
 Small Git workflow commands for reviewing, fixing, inspecting, and rearranging history.
 
-The project contains 116 executable `git-*` commands, the `gitconfig.format` helper, 7 shared Python helper modules, and the self-contained test suite.
+The project contains 117 executable `git-*` commands, 7 shared Python helper modules, and the self-contained test suite.
 
 Project home: <https://github.com/chapmanjacobd/git-scripts>
 
@@ -143,7 +143,7 @@ BSD Zero Clause (0BSD), see `LICENSE`. Third-party scripts and personal host-spe
 | `git eol-ignore` | Disable end-of-line conversion and text detection in the current repository; --reset refreshes end-of-line conversion for the given paths. |
 | `git file` | Show a file's contents at a commit: git file <commit> <path>. |
 | `git filesize-diff` | Show file size changes between two commits or the index and a commit. |
-| `gitconfig.format` | Normalize git-config-syntax files with Git semantic verification. |
+| `git format` | Normalize git-config-syntax files with Git semantic verification. |
 | `git index-reset` | Rebuild the index from HEAD and mark modified files skip-worktree. |
 | `git is-ignored` | Print the ignore rule that matches each path. |
 | `git maintenance-aggressive` | Run Git maintenance gc, commit-graph, and incremental-repack tasks. |
