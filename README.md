@@ -29,6 +29,15 @@ git clone https://github.com/chapmanjacobd/git-scripts
 export PATH="$PWD/git-scripts:$PATH"
 ```
 
+### Fish completions
+
+The source checkout includes Fish completions under `completions/fish/`. Add
+that directory to `fish_complete_path` to autoload them:
+
+```fish
+set -a fish_complete_path /path/to/git-scripts/completions/fish
+```
+
 Both commands create a `git-scripts/` directory. Then use the scripts as Git subcommands:
 
 ```sh
