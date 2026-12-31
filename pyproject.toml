@@ -61,6 +61,7 @@ script-files = [
     "git-copied",
     "git-copy",
     "git-create",
+    "git-create-empty",
     "git-daemon",
     "git-delete",
     "git-deleted",

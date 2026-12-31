@@ -82,6 +82,7 @@ BSD Zero Clause (0BSD), see `LICENSE`. Third-party scripts and personal host-spe
 | `git ignore` | Add repository-relative paths or patterns to the shared .gitignore; --local writes .git/info/exclude, --get downloads a template, and --untrack removes tracked paths from the index and commits the removal. |
 | `git edit` | Interactively edit the hunks in a commit (default: HEAD). |
 | `git create` | Create a branch. If the repository already has linked worktrees, create the branch in its own worktree instead of switching an existing chec |
+| `git create-empty` | Create a new branch with an empty history and clean the working tree; --force discards uncommitted, untracked, and ignored files. |
 | `git reword` | Replace the current commit message. |
 | `git files` | Print changed paths from a commit, a revision range, or the working tree; --xy matches an exact two-letter status pair. |
 | `git amend` | Fold newer commits into an older commit, keeping the older commit's message; --undo reverses the last amend, and --reset-author opens an identity-resetting rebase. |
