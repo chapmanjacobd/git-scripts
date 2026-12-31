@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 import pytest
+
 from conftest import GitRepo
 
 SCRIPT = Path(__file__).with_name("git-grep-branches")

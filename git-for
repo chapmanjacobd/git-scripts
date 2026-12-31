@@ -10,7 +10,7 @@ Run <command> once in every direct child Git repository of <directory>.
 The directory itself is not visited.
 
 Example:
-  git for .. git check-conflicts iiab'
+  git for .. git check-prs iiab'
 
 if set -q argv[1]
     switch $argv[1]

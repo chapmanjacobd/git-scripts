@@ -329,7 +329,7 @@ def fetch_for_local_check(
                     )
             fetched_bases.add(pull_request.base_ref)
 
-        temporary_ref = f"refs/git-check-conflicts/pr/{pull_request.number}"
+        temporary_ref = f"refs/git-check-prs/pr/{pull_request.number}"
         result = run_command(
             [
                 "git",
@@ -369,7 +369,7 @@ def local_status(
             branch_note = f"{pull_request.head_ref} (local tip differs)"
     elif matching_names:
         branch_note = f"commit on {', '.join(matching_names)}"
-    elif f"refs/git-check-conflicts/pr/{pull_request.number}" in fetched_refs:
+    elif f"refs/git-check-prs/pr/{pull_request.number}" in fetched_refs:
         branch_note = "fetched PR ref"
     else:
         branch_note = "PR commit not local"
@@ -472,7 +472,7 @@ def check_owner(owner: str, login: str, fetch: bool, verbose: bool = False) -> i
 
 def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        prog="git check-conflicts",
+        prog="git check-prs",
         description=(
             "Check open GitHub pull requests authored by you for repository "
             "or owner targets."
@@ -540,7 +540,7 @@ def main() -> int:
                     )
                 )
     except CommandError as error:
-        print(f"git check-conflicts: {error}", file=sys.stderr)
+        print(f"git check-prs: {error}", file=sys.stderr)
         return 2
 
     return 1 if any(status == 1 for status in statuses) else 0

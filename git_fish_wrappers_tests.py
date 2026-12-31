@@ -23,7 +23,7 @@ def test_branch_rename_turns_words_into_a_branch_name(
     repo.commit_file("f.txt", "one\n", "base")
 
     result = run_fish(
-        "git-branch-rename",
+        "git-rename",
         "fix",
         "the",
         "bug",
@@ -42,7 +42,7 @@ def test_branch_rename_keeps_the_old_new_form(git_repo, run_fish, tmp_path: Path
     repo.run_git("branch", "old-name")
 
     result = run_fish(
-        "git-branch-rename",
+        "git-rename",
         "old-name",
         "new-name",
         cwd=repo.path,

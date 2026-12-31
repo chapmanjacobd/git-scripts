@@ -1,8 +1,9 @@
 #!/usr/bin/env pytest
 """Tests for the shared review-ignore matcher."""
 
-import git_review_ignore as review_ignore
 import pytest
+
+import git_review_ignore as review_ignore
 
 
 @pytest.mark.parametrize(

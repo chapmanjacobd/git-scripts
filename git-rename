@@ -1,3 +1,20 @@
 #!/usr/bin/env fish
-# Compatibility wrapper; canonical name is git-branch-rename.
-exec git-branch-rename $argv
+# Rename the current branch using the repository's branch-name convention.
+if test (count $argv) -eq 0
+    printf '%s\n' 'usage: git rename <name> [words...]' >&2
+    return 2
+end
+
+# Preserve the original git branch -M old new form.
+if test (count $argv) -eq 2; and command git show-ref --verify --quiet "refs/heads/$argv[1]"
+    command git branch -M $argv
+    return $status
+end
+
+# The first space becomes / and later spaces become -, matching
+# git wt create: "feature foo bar" -> "feature/foo-bar".
+set -l words (string join ' ' -- $argv)
+set -l name (string replace -r ' ' '/' -- "$words")
+set name (string replace --all ' ' '-' -- "$name")
+
+command git branch -M $name

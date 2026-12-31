@@ -6,8 +6,9 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-import git_state
 import pytest
+
+import git_state
 
 
 def test_read_missing_state_returns_no_connection(tmp_path: Path) -> None:
