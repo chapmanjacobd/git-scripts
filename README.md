@@ -73,7 +73,7 @@ The legacy `.test.sh` suites in `tests/` can also be run directly with `sh`.
 
 ## License
 
-BSD Zero Clause (0BSD), see `LICENSE`. Third-party scripts and personal host-specific helpers are not included in this repository; in particular `git-quick-stats` is MIT-licensed by Lukáš Mešťan and is not redistributed here.
+BSD Zero Clause (0BSD)
 
 ## All commands
 
