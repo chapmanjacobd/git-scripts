@@ -110,6 +110,116 @@ def test_moves_range_to_different_repository(git_repo, run_script, tmp_path: Pat
     assert "Moved 2 commit(s) from main to main." in result.stdout
 
 
+def test_preserves_source_author_and_message_by_default(
+    git_repo, run_script, tmp_path: Path
+) -> None:
+    """Cherry-picking a move keeps the source commit's author and message."""
+    repo = git_repo
+    base = repo.commit_file("base.txt", "base\n", "base")
+    repo.file("tip.txt").write_text("tip\n")
+    repo.run_git("add", "tip.txt")
+    repo.run_git(
+        "-c",
+        "user.name=Original Author",
+        "-c",
+        "user.email=original@example.com",
+        "commit",
+        "-m",
+        "original subject\n\noriginal body",
+    )
+    repo.run_git(
+        "commit",
+        "--amend",
+        "--no-edit",
+        "--author",
+        "Original Author <original@example.com>",
+    )
+    other = make_repo(tmp_path / "other-repo", repo.env)
+    other.commit_file("other-base.txt", "other\n", "other base")
+
+    result = run_script(
+        "git-move", f"{base}..HEAD", str(other.path), cwd=repo.path, env=repo.env
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert other.output("log", "-1", "--format=%an") == "Original Author"
+    assert other.output("log", "-1", "--format=%ae") == "original@example.com"
+    assert other.output("log", "-1", "--format=%B") == (
+        "original subject\n\noriginal body"
+    )
+
+
+def test_drops_empty_commit_by_default(git_repo, run_script) -> None:
+    """An initially empty commit is omitted from the destination by default."""
+    repo = git_repo
+    base = repo.commit_file("base.txt", "base\n", "base")
+    repo.run_git("branch", "other")
+    repo.run_git("commit", "--allow-empty", "-m", "empty")
+
+    result = run_script("git-move", "other", cwd=repo.path, env=repo.env)
+
+    assert result.returncode == 0, result.stderr
+    assert repo.rev_parse("main") == base
+    assert repo.rev_parse("other") == base
+    assert "Moved 1 commit(s) from main to other." in result.stdout
+
+
+def test_keep_empty_preserves_empty_commit(git_repo, run_script) -> None:
+    """--keep-empty preserves an initially empty commit."""
+    repo = git_repo
+    base = repo.commit_file("base.txt", "base\n", "base")
+    repo.run_git("branch", "other")
+    repo.run_git("commit", "--allow-empty", "-m", "empty")
+
+    result = run_script(
+        "git-move", "--keep-empty", "other", cwd=repo.path, env=repo.env
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert repo.rev_parse("main") == base
+    assert repo.output("log", "-1", "--format=%s", "other") == "empty"
+    assert repo.output("show", "--format=", "other") == ""
+
+
+def test_drops_equivalent_commit_by_default(git_repo, run_script) -> None:
+    """A patch already present on the destination is dropped by default."""
+    repo = git_repo
+    base = repo.commit_file("base.txt", "base\n", "base")
+    repo.run_git("branch", "other")
+    source_tip = repo.commit_file("tip.txt", "tip\n", "source tip")
+    repo.run_git("checkout", "-q", "other")
+    destination_tip = repo.commit_file("tip.txt", "tip\n", "destination tip")
+    repo.run_git("checkout", "-q", "main")
+
+    result = run_script("git-move", "other", cwd=repo.path, env=repo.env)
+
+    assert result.returncode == 0, result.stderr
+    assert repo.rev_parse("main") == base
+    assert repo.rev_parse("other") == destination_tip
+    assert repo.output("log", "-1", "--format=%s", "other") == "destination tip"
+    assert source_tip != destination_tip
+
+
+def test_drops_empty_commit_across_repositories(
+    git_repo, run_script, tmp_path: Path
+) -> None:
+    """Empty commits are dropped when the destination is another repository."""
+    repo = git_repo
+    base = repo.commit_file("base.txt", "base\n", "base")
+    repo.run_git("commit", "--allow-empty", "-m", "empty")
+    other = make_repo(tmp_path / "other-repo", repo.env)
+    other_base = other.commit_file("other-base.txt", "other\n", "other base")
+
+    result = run_script(
+        "git-move", "HEAD", str(other.path), cwd=repo.path, env=repo.env
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert repo.rev_parse("main") == base
+    assert other.rev_parse("main") == other_base
+    assert other.output("log", "-1", "--format=%s") == "other base"
+
+
 def test_moves_to_named_branch_in_other_repository(
     git_repo, run_script, tmp_path: Path
 ) -> None:
@@ -151,6 +261,7 @@ def test_copies_with_no_reset(git_repo, run_script) -> None:
     assert repo.file("tip.txt").read_text() == "tip\n"
     assert repo.output("show", "other:tip.txt") == "tip"
     assert "Copied 1 commit(s) from main to other." in result.stdout
+    assert repo.output("worktree", "list", "--porcelain").count("worktree ") == 1
 
 
 def test_dry_run_prints_plan_and_changes_nothing(git_repo, run_script) -> None:
@@ -170,6 +281,7 @@ def test_dry_run_prints_plan_and_changes_nothing(git_repo, run_script) -> None:
     assert repo.file("tip.txt").read_text() == "tip\n"
     assert "Dry run: no changes made." in result.stdout
     assert f"Reset main to {base[:7]}." in result.stdout
+    assert repo.output("worktree", "list", "--porcelain").count("worktree ") == 1
 
 
 def test_refuses_dirty_source(git_repo, run_script) -> None:
@@ -270,6 +382,114 @@ def test_conflict_leaves_source_untouched_and_cherry_pick_in_progress(
         "-C", str(worktree), "rev-parse", "--verify", "CHERRY_PICK_HEAD", check=False
     )
     assert cherry_pick_head.returncode == 0
+
+
+def test_conflict_in_temporary_worktree_preserves_recovery_worktree(
+    git_repo, run_script
+) -> None:
+    """A conflict in a temporary destination worktree leaves it for recovery."""
+    repo = git_repo
+    repo.commit_file("f.txt", "base\n", "base")
+    repo.run_git("branch", "other")
+    main_tip = repo.commit_file("f.txt", "main\n", "main change")
+    repo.run_git("checkout", "-q", "other")
+    repo.commit_file("f.txt", "other\n", "other change")
+    other_tip = repo.rev_parse()
+    repo.run_git("checkout", "-q", "main")
+
+    result = run_script("git-move", "other", cwd=repo.path, env=repo.env)
+
+    assert result.returncode == 1
+    assert "cherry-pick stopped" in result.stderr
+    assert repo.rev_parse("main") == main_tip
+    assert repo.rev_parse("other") == other_tip
+    entries = repo.output("worktree", "list", "--porcelain")
+    assert entries.count("worktree ") == 2
+    temporary = next(
+        Path(block.splitlines()[0].split(" ", 1)[1])
+        for block in entries.split("\n\n")
+        if "branch refs/heads/other" in block
+    )
+    assert temporary != repo.path
+    assert (temporary / ".git").exists()
+    cherry_pick_head = repo.run_git(
+        "-C", str(temporary), "rev-parse", "--verify", "CHERRY_PICK_HEAD", check=False
+    )
+    assert cherry_pick_head.returncode == 0
+    assert str(temporary) in result.stderr
+
+
+def test_cleans_temporary_worktree_when_apply_fails(
+    git_repo, load_script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An ordinary apply failure removes the temporary destination worktree."""
+    repo = git_repo
+    repo.commit_file("base.txt", "base\n", "base")
+    repo.run_git("branch", "other")
+    tip = repo.commit_file("tip.txt", "tip\n", "tip")
+    module = load_script("git-move", "git_move_apply_failure")
+
+    def fail_apply(*args, **kwargs):
+        raise module.MoveError("apply failed")
+
+    monkeypatch.setattr(module, "apply_commits", fail_apply)
+    monkeypatch.chdir(repo.path)
+
+    assert module.main(["other"]) == 1
+    assert repo.rev_parse("main") == tip
+    assert repo.output("worktree", "list", "--porcelain").count("worktree ") == 1
+
+
+def test_cleans_temporary_worktree_when_source_reset_fails(
+    git_repo, load_script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source reset failure removes the temporary destination worktree."""
+    repo = git_repo
+    repo.commit_file("base.txt", "base\n", "base")
+    repo.run_git("branch", "other")
+    tip = repo.commit_file("tip.txt", "tip\n", "tip")
+    module = load_script("git-move", "git_move_reset_failure")
+    original_run_git = module.run_git
+
+    def fail_reset(args, **kwargs):
+        if args[:2] == ["reset", "--keep"]:
+            raise module.MoveError("reset failed")
+        return original_run_git(args, **kwargs)
+
+    monkeypatch.setattr(module, "run_git", fail_reset)
+    monkeypatch.chdir(repo.path)
+
+    assert module.main(["other"]) == 1
+    assert repo.rev_parse("main") == tip
+    assert repo.output("worktree", "list", "--porcelain").count("worktree ") == 1
+
+
+def test_cleans_path_when_temporary_worktree_add_fails(
+    git_repo, load_script, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A failed temporary worktree add does not leave its generated path."""
+    repo = git_repo
+    repo.commit_file("base.txt", "base\n", "base")
+    repo.run_git("branch", "other")
+    generated = tmp_path / "generated-worktree"
+    generated.mkdir()
+    module = load_script("git-move", "git_move_add_failure")
+    monkeypatch.setattr(module.tempfile, "mkdtemp", lambda prefix: str(generated))
+    original_run_git = module.run_git
+
+    def fail_add(args, **kwargs):
+        if args[:3] == ["worktree", "add", "--quiet"]:
+            return subprocess.CompletedProcess(
+                ["git", *args], 1, stdout="", stderr="add failed"
+            )
+        return original_run_git(args, **kwargs)
+
+    monkeypatch.setattr(module, "run_git", fail_add)
+
+    with pytest.raises(module.MoveError, match="add failed"):
+        module.make_temp_worktree(repo.path, "other")
+    assert not generated.exists()
+    assert repo.output("worktree", "list", "--porcelain").count("worktree ") == 1
 
 
 @pytest.mark.parametrize("args", [(), ("main", "other", "extra")])

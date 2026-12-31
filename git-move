@@ -20,6 +20,7 @@ you can resolve it and then reset the source as instructed.
 from __future__ import annotations
 
 import argparse
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -54,6 +55,7 @@ class Destination:
     branch: str
     apply_path: Path | None = None
     temp_path: Path | None = None
+    preserve_temp: bool = False
 
 
 def run_git(
@@ -347,12 +349,20 @@ def make_temp_worktree(root: Path, branch: str) -> Path:
     """Create a temporary linked worktree checked out on *branch*."""
     temp_path = Path(tempfile.mkdtemp(prefix="git-move-"))
     temp_path.rmdir()
-    result = run_git(
-        ["worktree", "add", "--quiet", str(temp_path), branch],
-        cwd=root,
-        check=False,
-    )
+    try:
+        result = run_git(
+            ["worktree", "add", "--quiet", str(temp_path), branch],
+            cwd=root,
+            check=False,
+        )
+    except BaseException:
+        try:
+            remove_temp_worktree(root, temp_path, warn=False)
+        except (MoveError, OSError):
+            shutil.rmtree(temp_path, ignore_errors=True)
+        raise
     if result.returncode != 0:
+        remove_temp_worktree(root, temp_path, warn=False)
         raise MoveError(
             (result.stderr or "").strip()
             or f"could not create temporary worktree for {branch}"
@@ -360,18 +370,20 @@ def make_temp_worktree(root: Path, branch: str) -> Path:
     return temp_path
 
 
-def remove_temp_worktree(root: Path, path: Path) -> None:
+def remove_temp_worktree(root: Path, path: Path, *, warn: bool = True) -> None:
     """Remove the temporary worktree created for a move."""
     result = run_git(
-        ["worktree", "remove", str(path)],
+        ["worktree", "remove", "--force", str(path)],
         cwd=root,
         check=False,
     )
-    if result.returncode != 0:
+    if result.returncode != 0 and warn:
         print(
             f"{PROG}: warning: could not remove temporary worktree {path}",
             file=sys.stderr,
         )
+    if path.exists():
+        shutil.rmtree(path, ignore_errors=True)
 
 
 def is_ancestor(ancestor: str, descendant: str, *, cwd: Path) -> bool:
@@ -401,6 +413,20 @@ def destination_apply_path(destination: Destination, *, create: bool) -> Path | 
     return temp_path
 
 
+def commit_is_empty(sha: str, *, cwd: Path) -> bool:
+    """Return whether a commit has no tree changes relative to its parent."""
+    result = run_git(
+        ["diff-tree", "--quiet", "--exit-code", f"{sha}^", sha],
+        cwd=cwd,
+        check=False,
+    )
+    if result.returncode == 0:
+        return True
+    if result.returncode == 1:
+        return False
+    raise MoveError(result.stderr.strip() or f"could not inspect commit {sha}")
+
+
 def display_destination(destination: Destination) -> str:
     """Return a short human-readable destination label."""
     where = destination.apply_path or find_worktree_for_branch(
@@ -418,8 +444,16 @@ def apply_commits(
     commits: list[str],
     base: str,
     apply_path: Path,
+    keep_empty: bool,
 ) -> None:
     """Cherry-pick *commits* onto the destination branch at *apply_path*."""
+    if not keep_empty:
+        commits = [
+            sha for sha in commits if not commit_is_empty(sha, cwd=source_root)
+        ]
+    if not commits:
+        return
+
     same_repo = common_dir(source_root) == common_dir(apply_path)
     if not same_repo:
         run_git(
@@ -433,7 +467,13 @@ def apply_commits(
         return
 
     result = run_git(
-        ["cherry-pick", "--no-gpg-sign", *commits],
+        [
+            "cherry-pick",
+            "--no-gpg-sign",
+            "--empty=keep" if keep_empty else "--empty=drop",
+            *(["--allow-empty"] if keep_empty else []),
+            *commits,
+        ],
         cwd=apply_path,
         check=False,
         capture=False,
@@ -451,11 +491,9 @@ def apply_commits(
         for marker in OPERATION_MARKERS
     )
     if not has_state:
-        if destination.temp_path is not None:
-            remove_temp_worktree(destination.root, destination.temp_path)
-            destination.temp_path = None
         raise MoveError("could not apply commits on destination")
 
+    destination.preserve_temp = destination.temp_path is not None
     cleanup_hint = (
         f" Then remove the temporary worktree with "
         f"'git -C {destination.root} worktree remove {apply_path}'."
@@ -516,6 +554,11 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         help="print the plan without changing anything",
     )
     parser.add_argument(
+        "--keep-empty",
+        action="store_true",
+        help="preserve commits that would otherwise be empty on the destination",
+    )
+    parser.add_argument(
         "args",
         nargs="+",
         metavar="[RANGE] DESTINATION",
@@ -547,6 +590,7 @@ def main(argv: list[str] | None = None) -> int:
         last = None
 
     cwd = Path.cwd()
+    destination: Destination | None = None
     try:
         source_root = repo_root(cwd)
         source_branch = current_branch(source_root, label="source")
@@ -601,6 +645,7 @@ def main(argv: list[str] | None = None) -> int:
             commits=commits,
             base=base,
             apply_path=apply_path,
+            keep_empty=parsed_args.keep_empty,
         )
 
         if not parsed_args.no_reset:
@@ -610,10 +655,6 @@ def main(argv: list[str] | None = None) -> int:
                     "source branch changed during the move; not resetting it"
                 )
             run_git(["reset", "--keep", base], cwd=source_root, capture=False)
-
-        if destination.temp_path is not None:
-            remove_temp_worktree(destination.root, destination.temp_path)
-            destination.temp_path = None
 
         print(
             f"{'Copied' if parsed_args.no_reset else 'Moved'} {len(commits)} "
@@ -625,6 +666,14 @@ def main(argv: list[str] | None = None) -> int:
         if message:
             print(f"{PROG}: {message}", file=sys.stderr)
         return 1
+    finally:
+        if (
+            destination is not None
+            and destination.temp_path is not None
+            and not destination.preserve_temp
+        ):
+            remove_temp_worktree(destination.root, destination.temp_path)
+            destination.temp_path = None
 
 
 if __name__ == "__main__":
