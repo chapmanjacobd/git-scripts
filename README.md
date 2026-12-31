@@ -2,7 +2,7 @@
 
 Small Git workflow commands for reviewing, fixing, inspecting, and rearranging history.
 
-The project contains 117 executable `git-*` commands, 7 shared Python helper modules, and the self-contained test suite.
+The project contains 118 executable `git-*` commands, 7 shared Python helper modules, and the self-contained test suite.
 
 Project home: <https://github.com/chapmanjacobd/git-scripts>
 
@@ -55,6 +55,7 @@ The layout is flat: scripts and their helper modules live together in the reposi
 | `git absorb` | Collapse a commit range into a single commit |
 | `git squash-fixups` | Squash `fixup!` commits, routing misplaced hunks to their targets |
 | `git copy` | Copy commits or ranges into another repository |
+| `git move` | Move recent commits to another branch, worktree, or repository |
 | `git audit` | Audit tracked code files across history |
 | `git publish` | Publish approved HEAD snapshots to a separate public repository |
 | `git tidy` | Clean up merged branches and stale state |
@@ -166,6 +167,7 @@ BSD Zero Clause (0BSD)
 | `git merge-stats` | Show merge counts and percentages by author. |
 | `git modified` | Print modified paths in the working tree, a commit, or a revision range. Ranges walk history, so changes later reverted are still reported. |
 | `git path` | Print paths relative to the repository root. |
+| `git move` | Move recent commits to another branch, worktree, or repository. git move other-branch               # move HEAD to a local branch git move -3 ../other-repo             # move the last 3 commits to another repo git move HEAD ../worktree            # move HEAD to a worktree's branch git move HEAD ../repo:target-branch  # move HEAD to a named branch in another repo |
 | `git pop` | Move the current commit onto a new branch and reset HEAD to its parent. |
 | `git publish` | Publish approved HEAD snapshots to a separate public repository. |
 | `git push-nothing` | Configure origin as a disabled remote that cannot push or fetch. |

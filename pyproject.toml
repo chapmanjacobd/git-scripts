@@ -110,6 +110,7 @@ script-files = [
     "git-merge-or-rebase",
     "git-merge-stats",
     "git-modified",
+    "git-move",
     "git-originhead",
     "git-path",
     "git-pop",

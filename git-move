@@ -1,0 +1,631 @@
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Move recent commits to another branch, worktree, or repository.
+
+The commits must be a linear suffix of the current branch ending at HEAD.
+The destination can be:
+
+  <branch>                 a local branch in the current repository
+  <path>                   the checked-out branch of another worktree or repository
+  <path>:<branch>          a named branch in another worktree or repository
+
+The commits are cherry-picked onto the destination branch, preserving their
+authors and messages. Once that succeeds, the source branch is reset to the
+parent of the oldest moved commit. If the cherry-pick conflicts, the source
+branch is left alone and the destination keeps the cherry-pick in progress so
+you can resolve it and then reset the source as instructed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+from git_io import configure_stdio
+
+configure_stdio()
+
+PROG = "git move"
+SHORT_LEN = 7
+OPERATION_MARKERS = (
+    "MERGE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "rebase-merge",
+    "rebase-apply",
+    "sequencer",
+)
+
+
+class MoveError(RuntimeError):
+    """Raised when a move cannot be done safely."""
+
+
+@dataclass
+class Destination:
+    """A resolved destination branch and the repository/worktree holding it."""
+
+    root: Path
+    branch: str
+    apply_path: Path | None = None
+    temp_path: Path | None = None
+
+
+def run_git(
+    args: list[str],
+    *,
+    cwd: Path | None = None,
+    check: bool = True,
+    capture: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    """Run git, optionally capturing its output and raising on failure."""
+    if not capture:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    result = subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        text=True,
+        encoding="utf-8",
+        errors="surrogateescape",
+        capture_output=capture,
+        check=False,
+    )
+    if check and result.returncode != 0:
+        detail = (result.stderr or "").strip()
+        raise MoveError(detail or f"git {' '.join(args)} failed")
+    return result
+
+
+def git_output(args: list[str], *, cwd: Path | None = None) -> str:
+    """Return stripped stdout from a successful git command."""
+    return run_git(args, cwd=cwd).stdout.strip()
+
+
+def resolve_commit(rev: str, *, cwd: Path) -> str:
+    """Resolve *rev* to a full commit SHA."""
+    result = run_git(
+        [
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            f"{rev}^{{commit}}",
+        ],
+        cwd=cwd,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise MoveError(f"not a commit: {rev}")
+    return result.stdout.strip()
+
+
+def commit_parents(sha: str, *, cwd: Path) -> list[str]:
+    """Return the parent SHAs of *sha*, oldest first."""
+    fields = git_output(["rev-list", "--parents", "-n", "1", sha], cwd=cwd).split()
+    return fields[1:]
+
+
+def subject(sha: str, *, cwd: Path) -> str:
+    """Return the subject line of *sha*."""
+    return git_output(["show", "-s", "--format=%s", sha], cwd=cwd)
+
+
+def repo_root(path: Path) -> Path:
+    """Return the worktree root containing *path*."""
+    result = run_git(
+        ["rev-parse", "--show-toplevel"],
+        cwd=path,
+        check=False,
+    )
+    text = result.stdout.strip()
+    if result.returncode != 0 or not text:
+        raise MoveError(f"not a git worktree: {path}")
+    return Path(text).resolve()
+
+
+def common_dir(path: Path) -> Path:
+    """Return the shared git directory for a worktree."""
+    return Path(
+        git_output(
+            ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            cwd=path,
+        )
+    ).resolve()
+
+
+def current_branch(path: Path, *, label: str) -> str:
+    """Return the checked-out branch at *path*, refusing detached HEAD."""
+    result = run_git(
+        ["symbolic-ref", "--quiet", "--short", "HEAD"],
+        cwd=path,
+        check=False,
+    )
+    branch = result.stdout.strip()
+    if result.returncode != 0 or not branch:
+        raise MoveError(f"{label} has a detached HEAD; check out a branch first")
+    return branch
+
+
+def branch_exists(root: Path, branch: str) -> bool:
+    """Return whether local *branch* exists in the repository at *root*."""
+    return (
+        run_git(
+            ["show-ref", "--verify", "--quiet", f"refs/heads/{branch}"],
+            cwd=root,
+            check=False,
+        ).returncode
+        == 0
+    )
+
+
+def ensure_clean(path: Path, *, label: str) -> None:
+    """Require no tracked modifications or staged changes and no operation."""
+    for marker in OPERATION_MARKERS:
+        marker_path = Path(
+            git_output(
+                ["rev-parse", "--path-format=absolute", "--git-path", marker],
+                cwd=path,
+            )
+        )
+        if marker_path.exists():
+            raise MoveError(f"{marker} is in progress in {label} worktree {path}")
+    result = run_git(
+        ["status", "--porcelain", "--untracked-files=no"],
+        cwd=path,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise MoveError(result.stderr.strip() or f"could not read status of {path}")
+    if result.stdout.strip():
+        raise MoveError(f"{label} worktree has changes: {path}")
+
+
+def worktree_entries(root: Path) -> list[dict[str, str]]:
+    """Parse git worktree list --porcelain into blocks."""
+    text = git_output(["worktree", "list", "--porcelain"], cwd=root)
+    entries: list[dict[str, str]] = []
+    for block in text.split("\n\n"):
+        entry: dict[str, str] = {}
+        for line in block.splitlines():
+            if " " not in line:
+                continue
+            key, value = line.split(" ", 1)
+            entry[key] = value
+        if "worktree" in entry:
+            entries.append(entry)
+    return entries
+
+
+def find_worktree_for_branch(root: Path, branch: str) -> Path | None:
+    """Return the worktree path where *branch* is checked out, if any."""
+    wanted = f"refs/heads/{branch}"
+    for entry in worktree_entries(root):
+        if entry.get("branch") == wanted:
+            return Path(entry["worktree"]).resolve()
+    return None
+
+
+def resolve_destination(spec: str, *, source_root: Path, cwd: Path) -> Destination:
+    """Resolve a destination branch, repository, worktree, or path:branch."""
+    explicit_branch: str | None = None
+    path_text: str | None = None
+
+    if ":" in spec:
+        left, right = spec.rsplit(":", 1)
+        candidate = Path(left).expanduser()
+        if not candidate.is_absolute():
+            candidate = cwd / candidate
+        if not candidate.exists():
+            raise MoveError(f"destination path does not exist: {left}")
+        path_text = str(candidate)
+        explicit_branch = right
+    else:
+        candidate = Path(spec).expanduser()
+        if not candidate.is_absolute():
+            candidate = cwd / candidate
+        if candidate.exists():
+            if not candidate.is_dir():
+                raise MoveError(f"destination is not a directory: {candidate}")
+            path_text = str(candidate)
+        else:
+            explicit_branch = spec
+
+    root = source_root if path_text is None else repo_root(Path(path_text))
+    branch = (
+        explicit_branch
+        if explicit_branch is not None
+        else current_branch(root, label="destination")
+    )
+    if not branch:
+        raise MoveError("destination branch is empty")
+    if not branch_exists(root, branch):
+        raise MoveError(f"destination branch does not exist: {branch}")
+    if not current_branch_ok(root, branch):
+        raise MoveError(f"invalid destination branch: {branch}")
+    return Destination(root=root, branch=branch)
+
+
+def current_branch_ok(root: Path, branch: str) -> bool:
+    """Return whether *branch* passes git's branch-name validation."""
+    return (
+        run_git(
+            ["check-ref-format", "--branch", branch],
+            cwd=root,
+            check=False,
+        ).returncode
+        == 0
+    )
+
+
+def select_commits(
+    root: Path,
+    *,
+    range_spec: str | None,
+    last: int | None,
+) -> tuple[list[str], str]:
+    """Select a linear suffix of HEAD and return its commits and reset target."""
+    head_sha = resolve_commit("HEAD", cwd=root)
+
+    if range_spec is not None:
+        if "..." in range_spec:
+            raise MoveError("three-dot ranges are not supported; use A..B")
+        if ".." in range_spec:
+            left, right = range_spec.split("..", 1)
+            if not left or not right:
+                raise MoveError("range must name both endpoints, e.g. HEAD~2..HEAD")
+            left_sha = resolve_commit(left, cwd=root)
+            right_sha = resolve_commit(right, cwd=root)
+            if right_sha != head_sha:
+                raise MoveError("range must end at HEAD")
+            ancestor = run_git(
+                ["merge-base", "--is-ancestor", left_sha, right_sha],
+                cwd=root,
+                check=False,
+                capture=False,
+            )
+            if ancestor.returncode != 0:
+                raise MoveError(f"range is not linear: {range_spec}")
+            commits = git_output(
+                ["rev-list", "--reverse", f"{left_sha}..{right_sha}"],
+                cwd=root,
+            ).splitlines()
+        else:
+            rev_sha = resolve_commit(range_spec, cwd=root)
+            if rev_sha != head_sha:
+                raise MoveError(
+                    "only commits at the tip of the current branch can be moved; "
+                    "use a range ending at HEAD"
+                )
+            commits = [head_sha]
+    else:
+        count = 1 if last is None else last
+        if count < 1:
+            raise MoveError("--last must be a positive number")
+        commits = list(
+            reversed(
+                git_output(
+                    ["rev-list", "--first-parent", "-n", str(count), head_sha],
+                    cwd=root,
+                ).splitlines()
+            )
+        )
+        if len(commits) != count:
+            raise MoveError(f"not enough commits to move {count}")
+
+    if not commits:
+        raise MoveError("no commits selected")
+
+    parents_by_commit: dict[str, list[str]] = {}
+    for sha in commits:
+        parents = commit_parents(sha, cwd=root)
+        if len(parents) > 1:
+            raise MoveError(f"merge commit cannot be moved: {sha[:SHORT_LEN]}")
+        if not parents:
+            raise MoveError(f"root commit cannot be moved: {sha[:SHORT_LEN]}")
+        parents_by_commit[sha] = parents
+
+    base = parents_by_commit[commits[0]][0]
+    expected_parent = base
+    for sha in commits:
+        if parents_by_commit[sha][0] != expected_parent:
+            raise MoveError(
+                "selected commits are not a linear suffix ending at HEAD"
+            )
+        expected_parent = sha
+    if expected_parent != head_sha:
+        raise MoveError("selected commits must end at HEAD")
+    return commits, base
+
+
+def make_temp_worktree(root: Path, branch: str) -> Path:
+    """Create a temporary linked worktree checked out on *branch*."""
+    temp_path = Path(tempfile.mkdtemp(prefix="git-move-"))
+    temp_path.rmdir()
+    result = run_git(
+        ["worktree", "add", "--quiet", str(temp_path), branch],
+        cwd=root,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise MoveError(
+            (result.stderr or "").strip()
+            or f"could not create temporary worktree for {branch}"
+        )
+    return temp_path
+
+
+def remove_temp_worktree(root: Path, path: Path) -> None:
+    """Remove the temporary worktree created for a move."""
+    result = run_git(
+        ["worktree", "remove", str(path)],
+        cwd=root,
+        check=False,
+    )
+    if result.returncode != 0:
+        print(
+            f"{PROG}: warning: could not remove temporary worktree {path}",
+            file=sys.stderr,
+        )
+
+
+def is_ancestor(ancestor: str, descendant: str, *, cwd: Path) -> bool:
+    """Return whether *ancestor* is reachable from *descendant*."""
+    return (
+        run_git(
+            ["merge-base", "--is-ancestor", ancestor, descendant],
+            cwd=cwd,
+            check=False,
+            capture=False,
+        ).returncode
+        == 0
+    )
+
+
+def destination_apply_path(destination: Destination, *, create: bool) -> Path | None:
+    """Find or create the worktree where the destination branch is checked out."""
+    existing = find_worktree_for_branch(destination.root, destination.branch)
+    if existing is not None:
+        destination.apply_path = existing
+        return existing
+    if not create:
+        return None
+    temp_path = make_temp_worktree(destination.root, destination.branch)
+    destination.apply_path = temp_path
+    destination.temp_path = temp_path
+    return temp_path
+
+
+def display_destination(destination: Destination) -> str:
+    """Return a short human-readable destination label."""
+    where = destination.apply_path or find_worktree_for_branch(
+        destination.root, destination.branch
+    )
+    if where is None:
+        return f"{destination.branch} in {destination.root}"
+    return f"{destination.branch} at {where}"
+
+
+def apply_commits(
+    destination: Destination,
+    *,
+    source_root: Path,
+    commits: list[str],
+    base: str,
+    apply_path: Path,
+) -> None:
+    """Cherry-pick *commits* onto the destination branch at *apply_path*."""
+    same_repo = common_dir(source_root) == common_dir(apply_path)
+    if not same_repo:
+        run_git(
+            ["fetch", "--quiet", "--no-tags", str(source_root), commits[-1]],
+            cwd=apply_path,
+            capture=False,
+        )
+
+    destination_head = resolve_commit("HEAD", cwd=apply_path)
+    if same_repo and is_ancestor(commits[-1], destination_head, cwd=apply_path):
+        return
+
+    result = run_git(
+        ["cherry-pick", "--no-gpg-sign", *commits],
+        cwd=apply_path,
+        check=False,
+        capture=False,
+    )
+    if result.returncode == 0:
+        return
+
+    has_state = any(
+        Path(
+            git_output(
+                ["rev-parse", "--path-format=absolute", "--git-path", marker],
+                cwd=apply_path,
+            )
+        ).exists()
+        for marker in OPERATION_MARKERS
+    )
+    if not has_state:
+        if destination.temp_path is not None:
+            remove_temp_worktree(destination.root, destination.temp_path)
+            destination.temp_path = None
+        raise MoveError("could not apply commits on destination")
+
+    cleanup_hint = (
+        f" Then remove the temporary worktree with "
+        f"'git -C {destination.root} worktree remove {apply_path}'."
+        if destination.temp_path is not None
+        else ""
+    )
+    print(
+        f"{PROG}: cherry-pick stopped in {apply_path}. Resolve the conflicts "
+        f"and run 'git -C {apply_path} cherry-pick --continue', then reset the "
+        f"source with 'git -C {source_root} reset --keep {base}'."
+        f"{cleanup_hint}",
+        file=sys.stderr,
+    )
+    raise MoveError("destination cherry-pick is still in progress")
+
+
+def parse_args(argv: list[str] | None) -> argparse.Namespace:
+    """Parse command-line arguments."""
+    raw = list(argv or [])
+    normalized: list[str] = []
+    for arg in raw:
+        if len(arg) > 1 and arg[0] == "-" and arg[1:].isdigit():
+            normalized.extend(["-n", arg[1:]])
+        else:
+            normalized.append(arg)
+
+    parser = argparse.ArgumentParser(
+        prog=PROG,
+        description=(
+            "Move commits from the current branch to another branch, worktree, "
+            "or repository."
+        ),
+        epilog=(
+            "examples:\n"
+            "  git move other-branch\n"
+            "  git move HEAD~2..HEAD other-branch\n"
+            "  git move -3 ../other-repo\n"
+            "  git move HEAD ../worktree\n"
+            "  git move HEAD ../repo:target-branch\n"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "-n",
+        "--last",
+        type=int,
+        metavar="N",
+        help="move the last N commits (default: 1)",
+    )
+    parser.add_argument(
+        "--no-reset",
+        action="store_true",
+        help="copy the commits but leave the source branch unchanged",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print the plan without changing anything",
+    )
+    parser.add_argument(
+        "args",
+        nargs="+",
+        metavar="[RANGE] DESTINATION",
+        help=(
+            "optional commit range followed by a branch, worktree/repository path, "
+            "or path:branch"
+        ),
+    )
+    parsed = parser.parse_args(normalized)
+    if len(parsed.args) > 2:
+        parser.error("expected [RANGE] DESTINATION")
+    if len(parsed.args) == 2 and parsed.last is not None:
+        parser.error("use either -n/--last or a commit range, not both")
+    if parsed.last is not None and parsed.last < 1:
+        parser.error("-n/--last must be positive")
+    return parsed
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    parsed_args = parse_args(sys.argv[1:] if argv is None else argv)
+    if len(parsed_args.args) == 1:
+        range_spec = None
+        destination_spec = parsed_args.args[0]
+        last = 1 if parsed_args.last is None else parsed_args.last
+    else:
+        range_spec = parsed_args.args[0]
+        destination_spec = parsed_args.args[1]
+        last = None
+
+    cwd = Path.cwd()
+    try:
+        source_root = repo_root(cwd)
+        source_branch = current_branch(source_root, label="source")
+        ensure_clean(source_root, label="source")
+
+        commits, base = select_commits(
+            source_root,
+            range_spec=range_spec,
+            last=last,
+        )
+        destination = resolve_destination(
+            destination_spec,
+            source_root=source_root,
+            cwd=cwd,
+        )
+        if (
+            destination.branch == source_branch
+            and common_dir(destination.root) == common_dir(source_root)
+        ):
+            raise MoveError("source and destination are the same branch")
+
+        existing_apply = find_worktree_for_branch(
+            destination.root, destination.branch
+        )
+        if existing_apply is not None:
+            ensure_clean(existing_apply, label="destination")
+
+        destination.apply_path = existing_apply
+        action = "Copy" if parsed_args.no_reset else "Move"
+        print(
+            f"{action} {len(commits)} commit(s) from {source_branch} to "
+            f"{display_destination(destination)}:"
+        )
+        for sha in commits:
+            print(f"  {sha[:SHORT_LEN]} {subject(sha, cwd=source_root)}")
+        if parsed_args.no_reset:
+            print(f"Source {source_branch} stays at {commits[-1][:SHORT_LEN]}.")
+        else:
+            print(f"Reset {source_branch} to {base[:SHORT_LEN]}.")
+        if parsed_args.dry_run:
+            print("Dry run: no changes made.")
+            return 0
+
+        apply_path = destination_apply_path(destination, create=True)
+        if apply_path is None:
+            raise MoveError("could not locate destination worktree")
+        ensure_clean(apply_path, label="destination")
+
+        apply_commits(
+            destination,
+            source_root=source_root,
+            commits=commits,
+            base=base,
+            apply_path=apply_path,
+        )
+
+        if not parsed_args.no_reset:
+            source_head = resolve_commit("HEAD", cwd=source_root)
+            if source_head != commits[-1]:
+                raise MoveError(
+                    "source branch changed during the move; not resetting it"
+                )
+            run_git(["reset", "--keep", base], cwd=source_root, capture=False)
+
+        if destination.temp_path is not None:
+            remove_temp_worktree(destination.root, destination.temp_path)
+            destination.temp_path = None
+
+        print(
+            f"{'Copied' if parsed_args.no_reset else 'Moved'} {len(commits)} "
+            f"commit(s) from {source_branch} to {destination.branch}."
+        )
+        return 0
+    except MoveError as error:
+        message = str(error)
+        if message:
+            print(f"{PROG}: {message}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
