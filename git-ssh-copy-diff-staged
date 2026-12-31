@@ -1,4 +1,29 @@
-#!/usr/bin/env fish
-# Apply the staged diff from the same path on a remote host.
-set -l dir (string escape -- $PWD)
-ssh $argv "cd $dir; git diff --staged" | git apply -
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Apply the staged diff from the same path on a remote host."""
+
+from __future__ import annotations
+
+import os
+import shlex
+import subprocess
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    directory = shlex.quote(os.getcwd())
+    ssh = subprocess.Popen(
+        ["ssh", *args, f"cd {directory}; git diff --staged"],
+        stdout=subprocess.PIPE,
+    )
+    assert ssh.stdout is not None
+    result = subprocess.run(["git", "apply", "-"], stdin=ssh.stdout, check=False)
+    ssh.wait()
+    return result.returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

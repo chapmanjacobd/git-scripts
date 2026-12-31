@@ -1,19 +1,53 @@
-#!/usr/bin/env fish
-# Disable end-of-line conversion and text detection in the current repository.
-# With --reset <path>..., refresh end-of-line conversion for those paths.
-if test "$argv[1]" = --reset
-    set -e argv[1]
-    if test (count $argv) -eq 0
-        echo 'usage: git eol-ignore --reset <path>...' >&2
-        return 2
-    end
-    echo "git eol-ignore: refreshing $argv; if interrupted, run: git reset -- $argv" >&2
-    git rm --cached -- $argv
-    and git restore --source=HEAD --staged --worktree -- $argv
-    return $status
-end
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
 
-git config --local core.autocrlf false
-git config --local core.safecrlf false
-git config --local core.text false
-echo '* -text' >>.git/info/attributes
+"""Disable end-of-line conversion and text detection in the current repository.
+
+With --reset <path>..., refresh end-of-line conversion for those paths.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    if args and args[0] == "--reset":
+        paths = args[1:]
+        if not paths:
+            print("usage: git eol-ignore --reset <path>...", file=sys.stderr)
+            return 2
+        joined = " ".join(paths)
+        print(
+            f"git eol-ignore: refreshing {joined}; if interrupted, run: git reset -- {joined}",
+            file=sys.stderr,
+        )
+        cached = subprocess.run(
+            ["git", "rm", "--cached", "--", *paths],
+            check=False,
+        )
+        if cached.returncode != 0:
+            return cached.returncode
+        return subprocess.run(
+            ["git", "restore", "--source=HEAD", "--staged", "--worktree", "--", *paths],
+            check=False,
+        ).returncode
+
+    subprocess.run(["git", "config", "--local", "core.autocrlf", "false"], check=False)
+    subprocess.run(["git", "config", "--local", "core.safecrlf", "false"], check=False)
+    subprocess.run(["git", "config", "--local", "core.text", "false"], check=False)
+    try:
+        with Path(".git/info/attributes").open("a", encoding="utf-8") as handle:
+            handle.write("* -text\n")
+    except OSError as exc:
+        print(f"git eol-ignore: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

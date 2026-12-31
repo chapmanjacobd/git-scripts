@@ -1,4 +1,34 @@
-#!/usr/bin/env bash
-# Show a compact graph log.
-set -euo pipefail
-exec git log --color --graph --pretty=format:'%Cred%h%Creset %C(bold blue)<%an>%Creset -%C(yellow)%d%Creset %s %Cgreen(%cr)%Creset' --abbrev-commit "$@"
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Show a compact graph log."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    pretty = (
+        "%Cred%h%Creset %C(bold blue)<%an>%Creset -"
+        "%C(yellow)%d%Creset %s %Cgreen(%cr)%Creset"
+    )
+    return subprocess.run(
+        [
+            "git",
+            "log",
+            "--color",
+            "--graph",
+            f"--pretty=format:{pretty}",
+            "--abbrev-commit",
+            *args,
+        ],
+        check=False,
+    ).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

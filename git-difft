@@ -1,4 +1,22 @@
-#!/usr/bin/env bash
-# Show a diff using difftastic (difft).
-set -euo pipefail
-exec git -c diff.external=difft diff "$@"
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Show a diff using difftastic (difft)."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    return subprocess.run(
+        ["git", "-c", "diff.external=difft", "diff", *args],
+        check=False,
+    ).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

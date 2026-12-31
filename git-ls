@@ -1,46 +1,67 @@
-#!/usr/bin/env fish
-# List tracked files, or ignored untracked files with --ignored.
-#
-#   git ls [--ignored] [--status <letter>] [git ls-files args...]
-set -l mode files
-set -l status_letter ''
-if set -q argv[1]
-    while set -q argv[1]
-        switch $argv[1]
-            case --ignored
-                set mode ignored
-                set -e argv[1]
-            case --status
-                set -e argv[1]
-                if not set -q argv[1]
-                    echo 'git ls: --status needs a value' >&2
-                    return 2
-                end
-                set status_letter $argv[1]
-                set -e argv[1]
-            case --
-                set -e argv[1]
-                break
-            case '-*'
-                break
-            case '*'
-                break
-        end
-    end
-end
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
 
-if test "$mode" = ignored
-    git ls-files --others --ignored --exclude-standard $argv
-    return
-end
+"""List tracked files, or ignored untracked files with --ignored.
 
-if test -n "$status_letter"
-    git ls-files -v $argv | while read -l line
-        if test (string sub -l 1 -- "$line") = "$status_letter"
-            string sub -s 3 -- "$line"
-        end
-    end
-    return
-end
+  git ls [--ignored] [--status <letter>] [git ls-files args...]
+"""
 
-git ls-files $argv
+from __future__ import annotations
+
+import subprocess
+import sys
+
+from git_cmd import git_capture
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    mode = "files"
+    status_letter = ""
+    remaining: list[str] = []
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--ignored":
+            mode = "ignored"
+            index += 1
+        elif arg == "--status":
+            index += 1
+            if index >= len(args):
+                print("git ls: --status needs a value", file=sys.stderr)
+                return 2
+            status_letter = args[index]
+            index += 1
+        elif arg == "--":
+            remaining = args[index + 1 :]
+            break
+        else:
+            remaining = args[index:]
+            break
+
+    if mode == "ignored":
+        return subprocess.run(
+            [
+                "git",
+                "ls-files",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                *remaining,
+            ],
+            check=False,
+        ).returncode
+
+    if status_letter:
+        result = git_capture(["ls-files", "-v", *remaining])
+        for line in result.stdout.splitlines():
+            if line[:1] == status_letter:
+                print(line[2:])
+        return 0
+
+    return subprocess.run(["git", "ls-files", *remaining], check=False).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

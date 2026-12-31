@@ -1,6 +1,29 @@
-#!/usr/bin/env fish
-# Name the stash so an interrupted or forgotten checkpoint stays findable.
-git add .
-# Name the stash so an interrupted or forgotten checkpoint stays findable.
-echo "git checkpoint: stashing; find it later with: git stash list" >&2
-git stash push --keep-index -m "checkpoint: "(date -Iseconds)
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Name the stash so an interrupted or forgotten checkpoint stays findable."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from datetime import datetime
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    _ = argv
+    subprocess.run(["git", "add", "."], check=False)
+    print(
+        "git checkpoint: stashing; find it later with: git stash list",
+        file=sys.stderr,
+    )
+    timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
+    return subprocess.run(
+        ["git", "stash", "push", "--keep-index", "-m", f"checkpoint: {timestamp}"],
+        check=False,
+    ).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

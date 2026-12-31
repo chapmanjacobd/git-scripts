@@ -1,39 +1,53 @@
-#!/usr/bin/env bash
-# Diff the current branch against a base branch (default: git main).
-#
-#   git diff-branch [<base>] [git diff options...]
-#   git diff-branch --name-status       # changed files like the old changed-files
-#   git diff-branch --all [<path>...]   # diff every remote branch vs working tree
-set -euo pipefail
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
 
-all=false
-args=()
-for arg in "$@"; do
-    if [[ $arg == --all ]]; then
-        all=true
-    else
-        args+=("$arg")
-    fi
-done
+"""Diff the current branch against a base branch (default: git main).
 
-if $all; then
-    while IFS= read -r branch; do
-        [[ -z $branch ]] && continue
-        printf '%s\n' "$branch"
-        git diff "$branch" "${args[@]}"
-    done < <(git branch -r --format='%(refname:short)' | grep -v HEAD || true)
-    exit 0
-fi
+  git diff-branch [<base>] [git diff options...]
+  git diff-branch --name-status       # changed files like the old changed-files
+  git diff-branch --all [<path>...]   # diff every remote branch vs working tree
+"""
 
-base_branch=$(git main)
-diff_args=("${args[@]}")
-if (( ${#args[@]} > 0 )) && [[ ${args[0]} != -* ]]; then
-    base_branch=${args[0]}
-    diff_args=("${args[@]:1}")
-fi
+from __future__ import annotations
 
-if (( ${#diff_args[@]} > 0 )); then
-    git diff "$base_branch...HEAD" "${diff_args[@]}"
-else
-    git diff "$base_branch...HEAD"
-fi
+import subprocess
+import sys
+
+from git_cmd import capture_sibling, git_capture
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    raw_args = sys.argv[1:] if argv is None else list(argv)
+    all_branches = False
+    args: list[str] = []
+    for arg in raw_args:
+        if arg == "--all":
+            all_branches = True
+        else:
+            args.append(arg)
+
+    if all_branches:
+        branches = git_capture(
+            ["branch", "-r", "--format=%(refname:short)"]
+        ).stdout.splitlines()
+        for branch in branches:
+            if not branch or "HEAD" in branch:
+                continue
+            print(branch)
+            subprocess.run(["git", "diff", branch, *args], check=False)
+        return 0
+
+    base_branch = capture_sibling("git-main").stdout.rstrip("\n")
+    diff_args = list(args)
+    if args and not args[0].startswith("-"):
+        base_branch = args[0]
+        diff_args = args[1:]
+    return subprocess.run(
+        ["git", "diff", f"{base_branch}...HEAD", *diff_args],
+        check=False,
+    ).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

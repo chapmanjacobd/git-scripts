@@ -1,3 +1,23 @@
-#!/usr/bin/env fish
-# Set the upstream of a local branch to origin/<branch>.
-git branch --set-upstream-to=origin/$argv $argv
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Set the upstream of a local branch to origin/<branch>."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    branch = " ".join(args)
+    return subprocess.run(
+        ["git", "branch", f"--set-upstream-to=origin/{branch}", *args],
+        check=False,
+    ).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

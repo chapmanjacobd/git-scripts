@@ -1,3 +1,34 @@
-#!/usr/bin/env fish
-# Export the current repository over the git:// daemon.
-git daemon --reuseaddr --verbose --base-path=$PWD --export-all --enable=receive-pack -- $PWD/.git
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Export the current repository over the git:// daemon."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    _ = argv
+    cwd = os.getcwd()
+    return subprocess.run(
+        [
+            "git",
+            "daemon",
+            "--reuseaddr",
+            "--verbose",
+            f"--base-path={cwd}",
+            "--export-all",
+            "--enable=receive-pack",
+            "--",
+            f"{cwd}/.git",
+        ],
+        check=False,
+    ).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

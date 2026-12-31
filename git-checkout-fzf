@@ -1,9 +1,36 @@
-#!/usr/bin/env bash
-# Pick a local branch with fzf and check it out.
-set -e
-set -u
-set -o pipefail
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
 
-branches="$(git branch)"
-branch="$(echo "$branches" | fzf +m --height=1%)"
-git checkout "$(echo "$branch" | awk '{print $1}' | sed "s/.* //")"
+"""Pick a local branch with fzf and check it out."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+from git_cmd import git_capture
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    _ = argv
+    branches = git_capture(["branch"]).stdout
+    selected = subprocess.run(
+        ["fzf", "+m", "--height=1%"],
+        input=branches,
+        text=True,
+        encoding="utf-8",
+        errors="surrogateescape",
+        stdout=subprocess.PIPE,
+        check=False,
+    ).stdout.rstrip("\n")
+    line = selected.strip()
+    if line.startswith("* "):
+        line = line[2:].strip()
+    fields = line.split()
+    branch = fields[0] if fields else ""
+    return subprocess.run(["git", "checkout", branch], check=False).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

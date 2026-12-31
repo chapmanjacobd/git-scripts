@@ -1,4 +1,22 @@
-#!/usr/bin/env bash
-# Replace the current commit message.
-set -euo pipefail
-exec git commit --amend -m "$*"
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Replace the current commit message."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    return subprocess.run(
+        ["git", "commit", "--amend", "-m", " ".join(args)],
+        check=False,
+    ).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

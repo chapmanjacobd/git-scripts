@@ -1,4 +1,28 @@
-#!/usr/bin/env bash
-# List refs sorted by author date.
-set -euo pipefail
-exec git for-each-ref --sort='authordate' --format='%(authordate:short), %(authorname), %(refname:lstrip=1)' "$@"
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""List refs sorted by author date."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    return subprocess.run(
+        [
+            "git",
+            "for-each-ref",
+            "--sort=authordate",
+            "--format=%(authordate:short), %(authorname), %(refname:lstrip=1)",
+            *args,
+        ],
+        check=False,
+    ).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

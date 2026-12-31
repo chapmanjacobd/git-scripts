@@ -1,111 +1,143 @@
-#!/usr/bin/env fish
-# Rebase a branch onto the default branch, choosing which stacked branches to keep.
-set -l dry_run 0
-set -l branch (git rev-parse --abbrev-ref HEAD)
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
 
-for arg in $argv
-    switch $arg
-        case --dry-run
-            set dry_run 1
-        case '-*'
-            echo "git rebranch: unknown option: $arg" >&2
+"""Rebase a branch onto the default branch, choosing which stacked branches to keep."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+from git_cmd import git_capture, git_stdout, read_prompt
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    dry_run = False
+    branch = git_stdout(["rev-parse", "--abbrev-ref", "HEAD"])
+
+    for arg in args:
+        if arg == "--dry-run":
+            dry_run = True
+        elif arg.startswith("-"):
+            print(f"git rebranch: unknown option: {arg}", file=sys.stderr)
             return 2
-        case '*'
-            set branch $arg
-    end
-end
+        else:
+            branch = arg
 
-if not git rev-parse --verify --quiet "refs/heads/$branch" >/dev/null
-    echo "git rebranch: no such local branch: $branch" >&2
-    return 1
-end
+    if subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"],
+        stdout=subprocess.DEVNULL,
+        check=False,
+    ).returncode != 0:
+        print(f"git rebranch: no such local branch: {branch}", file=sys.stderr)
+        return 1
 
-# resolve the default branch (mirrors `git main`)
-set -l main (git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | string replace -r '^refs/remotes/origin/' '')
-if test -z "$main"
-    git remote set-head origin --auto >/dev/null 2>&1
-    set main (git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | string replace -r '^refs/remotes/origin/' '')
-end
-if test -z "$main"
-    set main main
-end
+    # resolve the default branch (mirrors `git main`)
+    main_branch = git_stdout(["symbolic-ref", "refs/remotes/origin/HEAD"])
+    main_branch = main_branch.removeprefix("refs/remotes/origin/")
+    if not main_branch:
+        subprocess.run(
+            ["git", "remote", "set-head", "origin", "--auto"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        main_branch = git_stdout(["symbolic-ref", "refs/remotes/origin/HEAD"])
+        main_branch = main_branch.removeprefix("refs/remotes/origin/")
+    if not main_branch:
+        main_branch = "main"
 
-# stacks = local branches that are ancestors of $branch, NOT reachable from $main,
-# excluding $branch and $main themselves
-set -l in_main (git branch --merged $main --format='%(refname:short)' 2>/dev/null)
-set -l stacks
-for b in (git branch --merged $branch --format='%(refname:short)' 2>/dev/null)
-    if contains -- $b $in_main
-        continue
-    end
-    if test "$b" = "$branch"; or test "$b" = "$main"
-        continue
-    end
-    set -a stacks $b
-end
+    # stacks = local branches that are ancestors of $branch, NOT reachable from $main,
+    # excluding $branch and $main themselves
+    in_main = git_capture(["branch", "--merged", main_branch] + ["--format=%(refname:short)"]).stdout.splitlines()
+    stacks: list[str] = []
+    merged_into_branch = git_capture(
+        ["branch", "--merged", branch, "--format=%(refname:short)"]
+    ).stdout.splitlines()
+    for candidate in merged_into_branch:
+        if candidate in in_main:
+            continue
+        if candidate == branch or candidate == main_branch:
+            continue
+        stacks.append(candidate)
 
-if not set -q stacks[1]
-    echo "no stacked branches: $branch is already on $main"
-    return 0
-end
+    if not stacks:
+        print(f"no stacked branches: {branch} is already on {main_branch}")
+        return 0
 
-# order bottom (closest to main) -> top (closest to $branch) by commits ahead of main
-set -l ordered
-for b in $stacks
-    set -a ordered (printf '%s\t%s' (git rev-list --count $main..$b) $b)
-end
-set stacks (printf '%s\n' $ordered | sort -n | cut -f2-)
+    # order bottom (closest to main) -> top (closest to $branch) by commits ahead of main
+    def ahead_count(name: str) -> int:
+        return int(git_stdout(["rev-list", "--count", f"{main_branch}..{name}"]) or 0)
 
-set -l n (count $stacks)
-echo "$branch sits on $n stacked branch(es):"
-for b in $stacks
-    printf '  %s  (%s ahead of %s)\n' $b (git rev-list --count $main..$b) $main
-end
+    stacks.sort(key=lambda name: (ahead_count(name), name))
 
-# ask which stacks to keep only when more than two branches are involved
-set -l keep
-if test $n -gt 2
-    set keep (printf '%s\n' $stacks | fzf --multi \
-        --header "Select stacks to KEEP on top of $main (Tab=toggle, Ctrl-A=all, Enter=drop all)" \
-        --preview "git log --oneline --graph --no-decorate $main..{1} | head -30" \
-        | string split '\n')
-else
-    echo "fewer than 3 branches involved; flattening $branch onto $main (dropping all $n stack(s))"
-end
+    count = len(stacks)
+    print(f"{branch} sits on {count} stacked branch(es):")
+    for stack in stacks:
+        print(f"  {stack}  ({ahead_count(stack)} ahead of {main_branch})")
 
-# upstream for `git rebase --onto $main $upstream`: the branch just below the
-# deepest kept stack; nothing kept => drop everything (upstream = top stack)
-set -l upstream
-if set -q keep[1]
-    set -l sel_idx 0
-    for i in (seq (count $stacks))
-        if contains -- $stacks[$i] $keep
-            set sel_idx $i
-            break
-        end
-    end
-    if test $sel_idx -eq 0
-        set upstream $stacks[-1]
-    else if test $sel_idx -eq 1
-        set upstream (git merge-base $main $stacks[1])
-    else
-        set upstream $stacks[(math $sel_idx - 1)]
-    end
-else
-    set upstream $stacks[-1]
-end
+    # ask which stacks to keep only when more than two branches are involved
+    keep: list[str] = []
+    if count > 2:
+        selected = subprocess.run(
+            [
+                "fzf",
+                "--multi",
+                "--header",
+                f"Select stacks to KEEP on top of {main_branch} "
+                "(Tab=toggle, Ctrl-A=all, Enter=drop all)",
+                "--preview",
+                f"git log --oneline --graph --no-decorate {main_branch}..{{1}} | head -30",
+            ],
+            input="".join(f"{stack}\n" for stack in stacks),
+            text=True,
+            encoding="utf-8",
+            errors="surrogateescape",
+            stdout=subprocess.PIPE,
+            check=False,
+        ).stdout
+        keep = [line for line in selected.splitlines() if line]
+    else:
+        print(
+            f"fewer than 3 branches involved; flattening {branch} onto {main_branch} "
+            f"(dropping all {count} stack(s))"
+        )
 
-echo
-echo "plan: git rebase --onto $main $upstream $branch"
-if test $dry_run -eq 1
-    echo "(dry run; nothing executed)"
-    return 0
-end
+    # upstream for `git rebase --onto $main $upstream`: the branch just below the
+    # deepest kept stack; nothing kept => drop everything (upstream = top stack)
+    if keep:
+        selected_index = -1
+        for index, stack in enumerate(stacks):
+            if stack in keep:
+                selected_index = index
+                break
+        if selected_index == -1:
+            upstream = stacks[-1]
+        elif selected_index == 0:
+            upstream = git_stdout(["merge-base", main_branch, stacks[0]])
+        else:
+            upstream = stacks[selected_index - 1]
+    else:
+        upstream = stacks[-1]
 
-read -P "proceed? [y/N] " -l answer
-if not string match -qi 'y*' -- $answer
-    echo aborted
-    return 1
-end
+    print()
+    print(f"plan: git rebase --onto {main_branch} {upstream} {branch}")
+    if dry_run:
+        print("(dry run; nothing executed)")
+        return 0
 
-git rebase --onto $main $upstream $branch
+    answer = read_prompt("proceed? [y/N] ")
+    if not answer.lower().startswith("y"):
+        print("aborted")
+        return 1
+
+    return subprocess.run(
+        ["git", "rebase", "--onto", main_branch, upstream, branch],
+        check=False,
+    ).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

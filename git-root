@@ -1,6 +1,28 @@
-#!/bin/sh
-# Print the root commit of the current history.
-set -eu
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
 
-git rev-parse --verify --quiet HEAD >/dev/null || exit 1
-git rev-list --max-parents=0 HEAD
+"""Print the root commit of the current history."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    _ = argv
+    if subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", "HEAD"],
+        stdout=subprocess.DEVNULL,
+        check=False,
+    ).returncode != 0:
+        return 1
+    return subprocess.run(
+        ["git", "rev-list", "--max-parents=0", "HEAD"],
+        check=False,
+    ).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

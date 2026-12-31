@@ -1,4 +1,19 @@
-#!/usr/bin/env bash
-# Show the current commit.
-set -euo pipefail
-exec git show HEAD "$@"
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Show the current commit."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    return subprocess.run(["git", "show", "HEAD", *args], check=False).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

@@ -1,68 +1,75 @@
-#!/usr/bin/env fish
-# Run a command in each direct child Git repository of a directory.
-#
-# Only direct child directories containing .git (a directory or a worktree
-# file) are visited. The directory itself is skipped even when it is a Git
-# repository.
-set -l usage 'Usage: git for <directory> <command> [arguments...]
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Run a command in each direct child Git repository of a directory.
+
+Only direct child directories containing .git (a directory or a worktree
+file) are visited. The directory itself is skipped even when it is a Git
+repository.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+
+
+USAGE = """Usage: git for <directory> <command> [arguments...]
 
 Run <command> once in every direct child Git repository of <directory>.
 The directory itself is not visited.
 
 Example:
-  git for .. git check-prs iiab'
+  git for .. git check-prs iiab"""
 
-if set -q argv[1]
-    switch $argv[1]
-        case -h --help
-            printf '%s\n' $usage
-            return 0
-        case --
-            set -e argv[1]
-    end
-end
 
-if test (count $argv) -lt 2
-    printf '%s\n' $usage >&2
-    return 2
-end
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    if args and args[0] in ("-h", "--help"):
+        print(USAGE)
+        return 0
+    if args and args[0] == "--":
+        args = args[1:]
+    if len(args) < 2:
+        print(USAGE, file=sys.stderr)
+        return 2
 
-set -l dir $argv[1]
-set -l command $argv[2..-1]
+    directory = args[0]
+    command = args[1:]
+    if not os.path.isdir(directory):
+        print(f"git for: not a directory: {directory}", file=sys.stderr)
+        return 2
 
-if not test -d "$dir"
-    echo "git for: not a directory: $dir" >&2
-    return 2
-end
+    root = os.path.realpath(directory)
+    visited = 0
+    failed: list[str] = []
+    for name in sorted(os.listdir(root)):
+        if name.startswith("."):
+            continue
+        child = os.path.join(root, name)
+        if not os.path.isdir(child) or not os.path.exists(os.path.join(child, ".git")):
+            continue
+        visited += 1
+        print(f"==> {name}", file=sys.stderr)
+        sys.stderr.flush()
+        try:
+            status = subprocess.run(command, cwd=child, check=False).returncode
+        except OSError as exc:
+            print(f"git for: could not run {command[0]}: {exc}", file=sys.stderr)
+            status = 127
+        if status != 0:
+            failed.append(name)
 
-set -l root (realpath -- "$dir")
-set -l visited 0
-set -l failed
+    if visited == 0:
+        print(f"git for: no child Git repositories in {directory}", file=sys.stderr)
+        return 1
+    if failed:
+        print(f"git for: command failed in: {', '.join(failed)}", file=sys.stderr)
+        return 1
+    return 0
 
-for child in $root/*
-    test -d "$child"; or continue
-    test -e "$child/.git"; or continue
 
-    set visited (math $visited + 1)
-    set -l name (path basename -- "$child")
-    printf '==> %s\n' "$name" >&2
-
-    pushd "$child" >/dev/null
-    $command
-    set -l rc $status
-    popd >/dev/null
-
-    if test $rc -ne 0
-        set -a failed $name
-    end
-end
-
-if test $visited -eq 0
-    echo "git for: no child Git repositories in $dir" >&2
-    return 1
-end
-
-if test (count $failed) -gt 0
-    printf 'git for: command failed in: %s\n' (string join ', ' -- $failed) >&2
-    return 1
-end
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

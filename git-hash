@@ -1,5 +1,19 @@
-#!/usr/bin/env fish
-# Print the current commit hash.
-git rev-parse HEAD
-#git write-tree
-#git rev-parse (git rev-parse HEAD)^{tree}
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Print the current commit hash."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    _ = argv
+    return subprocess.run(["git", "rev-parse", "HEAD"], check=False).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

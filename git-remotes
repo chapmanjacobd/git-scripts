@@ -1,4 +1,19 @@
-#!/usr/bin/env bash
-# List remotes with their URLs.
-set -euo pipefail
-exec git remote -v
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""List remotes with their URLs."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    _ = argv
+    return subprocess.run(["git", "remote", "-v"], check=False).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

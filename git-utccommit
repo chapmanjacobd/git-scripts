@@ -1,5 +1,24 @@
-#!/usr/bin/env bash
-# Commit with the current UTC time as the author date.
-set -euo pipefail
-date_utc=$(date --utc +%Y-%m-%dT%H:%M:%S%z)
-exec git commit --date="$date_utc" "$@"
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Commit with the current UTC time as the author date."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from datetime import datetime, timezone
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    date_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S%z")
+    return subprocess.run(
+        ["git", "commit", f"--date={date_utc}", *args],
+        check=False,
+    ).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

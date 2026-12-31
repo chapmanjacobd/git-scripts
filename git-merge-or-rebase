@@ -1,155 +1,285 @@
-#!/usr/bin/env fish
-# Sync the current branch with <target>, preferring merge, then rebase, then git-imerge.
-#
-# Sync the current branch with <target>, preferring merge because it never
-# rewrites history. A merge is cheaper to reason about, so it wins whenever it
-# applies cleanly. Only when the merge conflicts do we test a rebase in a
-# scratch worktree, and use the rebase if that applies cleanly. If both
-# conflict, an incremental merge (git-imerge) breaks the resolution into
-# pairwise conflicts; a plain merge is the fallback.
-argparse --name='git merge-or-rebase' n/no-fetch h/help no-imerge -- $argv
-or return 2
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
 
-if set -q _flag_h
-    echo 'Usage: git merge-or-rebase <target-branch> [--no-fetch] [--no-imerge]'
-    echo
-    echo 'Decides between merge and rebase for syncing the current branch with'
-    echo '<target-branch> (for example iiab/master), then applies the winner.'
-    echo
-    echo '  - Merge wins whenever it applies cleanly (no history rewrite).'
-    echo '  - If the merge conflicts, a rebase is tried in a scratch worktree.'
-    echo '  - If both conflict, an incremental merge with git-imerge resolves'
-    echo '    the conflicts one pair of commits at a time.'
-    echo
-    echo 'Options:'
-    echo '  -n, --no-fetch   do not fetch <remote>/<branch> from its remote first'
-    echo '      --no-imerge  if both conflict, run a plain merge instead of git-imerge'
-    echo '  -h, --help       show this help'
-    return 0
-end
+"""Sync the current branch with <target>, preferring merge, then rebase, then git-imerge.
 
-if test (count $argv) -ne 1
-    echo >&2 'Usage: git merge-or-rebase <target-branch> [--no-fetch] [--no-imerge]'
-    return 2
-end
+Sync the current branch with <target>, preferring merge because it never
+rewrites history. A merge is cheaper to reason about, so it wins whenever it
+applies cleanly. Only when the merge conflicts do we test a rebase in a
+scratch worktree, and use the rebase if that applies cleanly. If both
+conflict, an incremental merge (git-imerge) breaks the resolution into
+pairwise conflicts; a plain merge is the fallback.
+"""
 
-set -l target $argv[1]
+from __future__ import annotations
 
-git rev-parse --is-inside-work-tree >/dev/null 2>&1
-or begin
-    echo >&2 'git merge-or-rebase: not inside a git work tree'
-    return 1
-end
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
 
-# Refresh a remote-tracking target such as iiab/master before resolving it.
-if not set -q _flag_n
-    set -l parts (string split -m1 / -- $target)
-    if test (count $parts) -eq 2
-        and contains -- $parts[1] (git remote)
-        echo "Fetching $parts[1] $parts[2]..."
-        git fetch -- $parts[1] $parts[2]
-        or begin
-            echo >&2 "git merge-or-rebase: failed to fetch $parts[1] $parts[2]"
-            return 1
-        end
-    end
-end
+from git_cmd import git_capture, git_stdout
 
-set -l target_rev (git rev-parse --verify --quiet "$target^{commit}" 2>/dev/null)
-if test -z "$target_rev"
-    echo >&2 "git merge-or-rebase: cannot resolve '$target' to a commit"
-    return 1
-end
+HELP = """Usage: git merge-or-rebase <target-branch> [--no-fetch] [--no-imerge]
 
-if git merge-base --is-ancestor $target_rev HEAD
-    echo "Already up to date: HEAD already contains $target."
-    return 0
-end
+Decides between merge and rebase for syncing the current branch with
+<target-branch> (for example iiab/master), then applies the winner.
 
-set -l dirty 0
-git diff --quiet; or set dirty 1
-git diff --cached --quiet; or set dirty 1
-if test $dirty = 1
-    echo >&2 'git merge-or-rebase: working tree has uncommitted changes; commit or stash them first.'
-    return 1
-end
+  - Merge wins whenever it applies cleanly (no history rewrite).
+  - If the merge conflicts, a rebase is tried in a scratch worktree.
+  - If both conflict, an incremental merge with git-imerge resolves
+    the conflicts one pair of commits at a time.
 
-# Fast, object-level merge test. Exit status is non-zero on conflicts.
-if git merge-tree --write-tree HEAD $target_rev >/dev/null 2>&1
-    echo "Merge applies cleanly onto $target; merging (history preserved)."
-    git merge --ff --no-edit $target
-    return $status
-end
+Options:
+  -n, --no-fetch   do not fetch <remote>/<branch> from its remote first
+      --no-imerge  if both conflict, run a plain merge instead of git-imerge
+  -h, --help       show this help"""
 
-# The merge conflicts. Test the rebase in a throwaway worktree so the real
-# working tree and index stay untouched.
-echo "Merge conflicts; testing whether rebase applies cleanly..." >&2
-set -l scratch (mktemp -d /tmp/git-merge-or-rebase.XXXXXX)
-rmdir $scratch
-echo "git merge-or-rebase: creating scratch worktree $scratch; if a later step is interrupted, remove it with: git worktree remove --force $scratch" >&2
-if not git worktree add --quiet --detach $scratch HEAD
-    echo >&2 "git merge-or-rebase: could not create scratch worktree at $scratch"
-    rm -rf $scratch
-    return 1
-end
 
-set -l rebase_clean 0
-if git -C $scratch -c core.hooksPath=/dev/null rebase $target_rev >/dev/null 2>&1
-    set rebase_clean 1
-else
-    git -C $scratch rebase --abort >/dev/null 2>&1
-end
-git worktree remove --force $scratch >/dev/null 2>&1
-rm -rf $scratch
-git worktree prune >/dev/null 2>&1
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    no_fetch = False
+    no_imerge = False
+    show_help = False
+    positionals: list[str] = []
+    end_options = False
+    for arg in args:
+        if end_options:
+            positionals.append(arg)
+        elif arg == "--":
+            end_options = True
+        elif arg in ("-h", "--help"):
+            show_help = True
+        elif arg in ("-n", "--no-fetch"):
+            no_fetch = True
+        elif arg == "--no-imerge":
+            no_imerge = True
+        elif arg.startswith("--"):
+            print(f"git merge-or-rebase: unknown option: {arg}", file=sys.stderr)
+            return 2
+        elif arg.startswith("-") and len(arg) > 1:
+            valid = True
+            for char in arg[1:]:
+                if char == "n":
+                    no_fetch = True
+                elif char == "h":
+                    show_help = True
+                else:
+                    valid = False
+                    break
+            if not valid:
+                print(f"git merge-or-rebase: unknown option: {arg}", file=sys.stderr)
+                return 2
+        else:
+            positionals.append(arg)
 
-if test $rebase_clean = 1
-    # Rebase rewrites history, so warn if these commits were published.
-    set -l upstream (git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null)
-    set -l published 0
-    if test -n "$upstream"
-        set -l upstream_rev (git rev-parse '@{upstream}' 2>/dev/null)
-        if test -n "$upstream_rev"; and git merge-base --is-ancestor HEAD $upstream_rev
-            set published 1
-        end
-    end
+    if show_help:
+        print(HELP)
+        return 0
+    if len(positionals) != 1:
+        print(
+            "Usage: git merge-or-rebase <target-branch> [--no-fetch] [--no-imerge]",
+            file=sys.stderr,
+        )
+        return 2
 
-    echo "Merge conflicts, but rebase applies cleanly; rebasing onto $target."
-    git rebase $target
-    set -l rc $status
-    if test $rc = 0; and test $published = 1
-        echo "Note: these commits were already on '$upstream'; publish the rewritten history with:"
-        echo "  git push --force-with-lease"
-    end
-    return $rc
-end
-
-# Neither path is conflict-free. An incremental merge presents one pairwise
-# conflict at a time and keeps the merge-shaped, history-preserving result.
-if not set -q _flag_no_imerge; and command -q git-imerge
-    echo "Both merge and rebase conflict; starting an incremental merge onto $target." >&2
-
-    # git-imerge names the merge after the target, which must be a valid
-    # refname component. Fall back to a fixed name for commits/expressions.
-    set -l imerge_args merge $target
-    if not git check-ref-format "refs/imerge/$target" >/dev/null 2>&1
-        set imerge_args merge --name=merge-or-rebase $target
-    end
-
-    git-imerge $imerge_args
-    or begin
-        echo >&2 'git-imerge could not start; rerun with --no-imerge to do a plain merge.'
+    target = positionals[0]
+    if subprocess.run(
+        ["git", "rev-parse", "--is-inside-work-tree"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    ).returncode != 0:
+        print("git merge-or-rebase: not inside a git work tree", file=sys.stderr)
         return 1
-    end
-    echo >&2 'Resolve conflicts one at a time, then run: git continue'
-    echo >&2 'The final git continue finishes the incremental merge.'
-    return 0
-end
 
-echo "Both merge and rebase conflict; running merge so conflicts can be resolved in place." >&2
-git merge --ff --no-edit $target
-set -l rc $status
-if test $rc != 0
-    echo >&2 'Resolve the conflicts, then run: git continue   (or git abort to back out)'
-end
-return $rc
+    # Refresh a remote-tracking target such as iiab/master before resolving it.
+    if not no_fetch and "/" in target:
+        remote, branch = target.split("/", 1)
+        remotes = git_capture(["remote"]).stdout.splitlines()
+        if remote in remotes:
+            print(f"Fetching {remote} {branch}...", flush=True)
+            if subprocess.run(
+                ["git", "fetch", "--", remote, branch],
+                check=False,
+            ).returncode != 0:
+                print(
+                    f"git merge-or-rebase: failed to fetch {remote} {branch}",
+                    file=sys.stderr,
+                )
+                return 1
+
+    target_rev = git_stdout(
+        ["rev-parse", "--verify", "--quiet", f"{target}^{{commit}}"]
+    )
+    if not target_rev:
+        print(
+            f"git merge-or-rebase: cannot resolve '{target}' to a commit",
+            file=sys.stderr,
+        )
+        return 1
+
+    if subprocess.run(
+        ["git", "merge-base", "--is-ancestor", target_rev, "HEAD"],
+        check=False,
+    ).returncode == 0:
+        print(f"Already up to date: HEAD already contains {target}.")
+        return 0
+
+    dirty = subprocess.run(["git", "diff", "--quiet"], check=False).returncode != 0
+    if not dirty:
+        dirty = (
+            subprocess.run(["git", "diff", "--cached", "--quiet"], check=False).returncode
+            != 0
+        )
+    if dirty:
+        print(
+            "git merge-or-rebase: working tree has uncommitted changes; "
+            "commit or stash them first.",
+            file=sys.stderr,
+        )
+        return 1
+
+    # Fast, object-level merge test. Exit status is non-zero on conflicts.
+    if subprocess.run(
+        ["git", "merge-tree", "--write-tree", "HEAD", target_rev],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    ).returncode == 0:
+        print(f"Merge applies cleanly onto {target}; merging (history preserved).")
+        return subprocess.run(
+            ["git", "merge", "--ff", "--no-edit", target],
+            check=False,
+        ).returncode
+
+    # The merge conflicts. Test the rebase in a throwaway worktree so the real
+    # working tree and index stay untouched.
+    print("Merge conflicts; testing whether rebase applies cleanly...", file=sys.stderr)
+    scratch = tempfile.mkdtemp(prefix="git-merge-or-rebase.", dir="/tmp")
+    os.rmdir(scratch)
+    print(
+        f"git merge-or-rebase: creating scratch worktree {scratch}; if a later step "
+        f"is interrupted, remove it with: git worktree remove --force {scratch}",
+        file=sys.stderr,
+    )
+    if subprocess.run(
+        ["git", "worktree", "add", "--quiet", "--detach", scratch, "HEAD"],
+        check=False,
+    ).returncode != 0:
+        print(
+            f"git merge-or-rebase: could not create scratch worktree at {scratch}",
+            file=sys.stderr,
+        )
+        shutil.rmtree(scratch, ignore_errors=True)
+        return 1
+
+    rebase_clean = False
+    if subprocess.run(
+        ["git", "-C", scratch, "-c", "core.hooksPath=/dev/null", "rebase", target_rev],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    ).returncode == 0:
+        rebase_clean = True
+    else:
+        subprocess.run(
+            ["git", "-C", scratch, "rebase", "--abort"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+    subprocess.run(
+        ["git", "worktree", "remove", "--force", scratch],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    shutil.rmtree(scratch, ignore_errors=True)
+    subprocess.run(
+        ["git", "worktree", "prune"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+
+    if rebase_clean:
+        # Rebase rewrites history, so warn if these commits were published.
+        upstream = git_stdout(
+            ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]
+        )
+        published = False
+        if upstream:
+            upstream_rev = git_stdout(["rev-parse", "@{upstream}"])
+            if upstream_rev and subprocess.run(
+                ["git", "merge-base", "--is-ancestor", "HEAD", upstream_rev],
+                check=False,
+            ).returncode == 0:
+                published = True
+
+        print(f"Merge conflicts, but rebase applies cleanly; rebasing onto {target}.")
+        status = subprocess.run(["git", "rebase", target], check=False).returncode
+        if status == 0 and published:
+            print(
+                f"Note: these commits were already on '{upstream}'; "
+                "publish the rewritten history with:"
+            )
+            print("  git push --force-with-lease")
+        return status
+
+    # Neither path is conflict-free. An incremental merge presents one pairwise
+    # conflict at a time and keeps the merge-shaped, history-preserving result.
+    if not no_imerge and shutil.which("git-imerge") is not None:
+        print(
+            f"Both merge and rebase conflict; starting an incremental merge onto {target}.",
+            file=sys.stderr,
+        )
+        # git-imerge names the merge after the target, which must be a valid
+        # refname component. Fall back to a fixed name for commits/expressions.
+        imerge_args = ["merge", target]
+        if subprocess.run(
+            ["git", "check-ref-format", f"refs/imerge/{target}"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        ).returncode != 0:
+            imerge_args = ["merge", "--name=merge-or-rebase", target]
+
+        if subprocess.run(["git-imerge", *imerge_args], check=False).returncode != 0:
+            print(
+                "git-imerge could not start; rerun with --no-imerge to do a plain merge.",
+                file=sys.stderr,
+            )
+            return 1
+        print(
+            "Resolve conflicts one at a time, then run: git continue",
+            file=sys.stderr,
+        )
+        print(
+            "The final git continue finishes the incremental merge.",
+            file=sys.stderr,
+        )
+        return 0
+
+    print(
+        "Both merge and rebase conflict; running merge so conflicts can be "
+        "resolved in place.",
+        file=sys.stderr,
+    )
+    status = subprocess.run(
+        ["git", "merge", "--ff", "--no-edit", target],
+        check=False,
+    ).returncode
+    if status != 0:
+        print(
+            "Resolve the conflicts, then run: git continue   "
+            "(or git abort to back out)",
+            file=sys.stderr,
+        )
+    return status
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

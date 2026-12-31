@@ -1,18 +1,25 @@
-#!/usr/bin/env bash
-# Exit 0 when two refs have the same content, regardless of history.
-#
-#   git same HEAD 7038c1b       # same tree as that commit?
-#   git same 7038c1b            # same check, HEAD implied
-#   git same --commit HEAD v1   # same commit object instead
-#
-# Default compares trees, so rebased or cherry-picked commits count as
-# equivalent. Exit status: 0 equivalent, 1 different, 2 usage or resolution
-# error.
-set -euo pipefail
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
 
-usage() {
-    cat <<'EOF'
-usage: git same [--commit] [--quiet] <ref> [<ref>]
+"""Exit 0 when two refs have the same content, regardless of history.
+
+  git same HEAD 7038c1b       # same tree as that commit?
+  git same 7038c1b            # same check, HEAD implied
+  git same --commit HEAD v1   # same commit object instead
+
+Default compares trees, so rebased or cherry-picked commits count as
+equivalent. Exit status: 0 equivalent, 1 different, 2 usage or resolution
+error.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+from git_cmd import git_capture
+
+USAGE = """usage: git same [--commit] [--quiet] <ref> [<ref>]
 
 With one ref, compare it with HEAD. By default the trees are compared, so
 commits with identical content are equivalent even when their hashes differ.
@@ -23,70 +30,92 @@ Options:
   -q, --quiet  print nothing, use the exit status
   -h, --help   show this help
 
-Exit status: 0 equivalent, 1 different, 2 usage or resolution error.
-EOF
-}
+Exit status: 0 equivalent, 1 different, 2 usage or resolution error."""
 
-kind=tree
-quiet=0
-refs=()
 
-while (($#)); do
-    case $1 in
-        --commit) kind=commit ;;
-        --tree) kind=tree ;;
-        -q|--quiet) quiet=1 ;;
-        -h|--help) usage; exit 0 ;;
-        --) shift; refs+=("$@"); break ;;
-        -*) echo "git same: unknown option '$1'" >&2; usage >&2; exit 2 ;;
-        *) refs+=("$1") ;;
-    esac
-    shift
-done
+def resolve(ref: str, kind: str) -> str | None:
+    """Resolve *ref* to a commit or tree hash, or None when it cannot."""
+    result = git_capture(
+        ["rev-parse", "--verify", "--quiet", f"{ref}^{{{kind}}}"]
+    )
+    sha = result.stdout.rstrip("\n") if result.returncode == 0 else ""
+    if not sha:
+        print(f"git same: cannot resolve '{ref}' to a {kind}", file=sys.stderr)
+        return None
+    return sha
 
-if ((${#refs[@]} == 1)); then
-    refs=("HEAD" "${refs[0]}")
-elif ((${#refs[@]} != 2)); then
-    usage >&2
-    exit 2
-fi
 
-# The commit or tree a ref names, or empty when it names neither.
-resolve() {
-    local ref=$1 sha
-    sha=$(git rev-parse --verify --quiet "${ref}^{$kind}" 2>/dev/null) || sha=''
-    if [[ -z $sha ]]; then
-        echo "git same: cannot resolve '$ref' to a $kind" >&2
-        return 1
-    fi
-    printf '%s\n' "$sha"
-}
+def short_sha(sha: str) -> str:
+    """Return the abbreviated form of *sha*."""
+    return git_capture(["rev-parse", "--short", sha]).stdout.rstrip("\n")
 
-left=$(resolve "${refs[0]}") || exit 2
-right=$(resolve "${refs[1]}") || exit 2
 
-if [[ $left == "$right" ]]; then
-    if ((quiet)); then
-        :
-    elif [[ $kind == tree ]]; then
-        printf '%s and %s have the same content: %s\n' \
-            "${refs[0]}" "${refs[1]}" "$(git rev-parse --short "$left")"
-    else
-        printf '%s and %s are the same commit: %s\n' \
-            "${refs[0]}" "${refs[1]}" "$(git rev-parse --short "$left")"
-    fi
-    exit 0
-fi
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    kind = "tree"
+    quiet = False
+    refs: list[str] = []
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--commit":
+            kind = "commit"
+        elif arg == "--tree":
+            kind = "tree"
+        elif arg in ("-q", "--quiet"):
+            quiet = True
+        elif arg in ("-h", "--help"):
+            print(USAGE)
+            return 0
+        elif arg == "--":
+            refs.extend(args[index + 1 :])
+            break
+        elif arg.startswith("-"):
+            print(f"git same: unknown option '{arg}'", file=sys.stderr)
+            print(USAGE, file=sys.stderr)
+            return 2
+        else:
+            refs.append(arg)
+        index += 1
 
-if ((quiet)); then
-    :
-elif [[ $kind == tree ]]; then
-    printf '%s (%s) and %s (%s) have different content.\n' \
-        "${refs[0]}" "$(git rev-parse --short "$left")" \
-        "${refs[1]}" "$(git rev-parse --short "$right")"
-else
-    printf '%s (%s) and %s (%s) are different commits.\n' \
-        "${refs[0]}" "$(git rev-parse --short "$left")" \
-        "${refs[1]}" "$(git rev-parse --short "$right")"
-fi
-exit 1
+    if len(refs) == 1:
+        refs = ["HEAD", refs[0]]
+    elif len(refs) != 2:
+        print(USAGE, file=sys.stderr)
+        return 2
+
+    left = resolve(refs[0], kind)
+    if left is None:
+        return 2
+    right = resolve(refs[1], kind)
+    if right is None:
+        return 2
+
+    if left == right:
+        if not quiet:
+            short = short_sha(left)
+            if kind == "tree":
+                print(f"{refs[0]} and {refs[1]} have the same content: {short}")
+            else:
+                print(f"{refs[0]} and {refs[1]} are the same commit: {short}")
+        return 0
+
+    if not quiet:
+        left_short = short_sha(left)
+        right_short = short_sha(right)
+        if kind == "tree":
+            print(
+                f"{refs[0]} ({left_short}) and {refs[1]} ({right_short}) "
+                "have different content."
+            )
+        else:
+            print(
+                f"{refs[0]} ({left_short}) and {refs[1]} ({right_short}) "
+                "are different commits."
+            )
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

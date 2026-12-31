@@ -1,48 +1,96 @@
-#!/usr/bin/env fish
-# Recreate the current repository's history in ../newrepo with fast-import.
-if not git rev-parse --git-dir >/dev/null 2>&1
-    echo 'git-reclone: not inside a git repository' >&2
-    return 1
-end
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
 
-set -l branch (git symbolic-ref --quiet --short HEAD 2>/dev/null)
-set -l stream (mktemp)
-or return 1
+"""Recreate the current repository's history in ../newrepo with fast-import."""
 
-if not git fast-export --signed-tags=strip --all > $stream
-    command rm -f $stream
-    return 1
-end
+from __future__ import annotations
 
-if not test -d ../newrepo
-    command mkdir -p ../newrepo
-    or begin
-        command rm -f $stream
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from git_cmd import git_capture, git_stdout
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    _ = argv
+    if subprocess.run(
+        ["git", "rev-parse", "--git-dir"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    ).returncode != 0:
+        print("git-reclone: not inside a git repository", file=sys.stderr)
         return 1
-    end
-end
-cd ../newrepo
-or begin
-    command rm -f $stream
-    return 1
-end
 
-git init -q
-or begin
-    command rm -f $stream
-    return 1
-end
-if test -n "$branch"
-    git symbolic-ref HEAD "refs/heads/$branch"
-end
+    branch = git_stdout(["symbolic-ref", "--quiet", "--short", "HEAD"])
+    fd, stream = tempfile.mkstemp()
+    os.close(fd)
 
-git fast-import < $stream
-set -l import_status $status
-command rm -f $stream
+    def cleanup() -> None:
+        try:
+            os.unlink(stream)
+        except FileNotFoundError:
+            pass
 
-if test $import_status -eq 0; and test -n "$branch"
-    git checkout -f
-    set import_status $status
-end
+    try:
+        with open(stream, "wb") as handle:
+            result = subprocess.run(
+                ["git", "fast-export", "--signed-tags=strip", "--all"],
+                stdout=handle,
+                check=False,
+            )
+        if result.returncode != 0:
+            cleanup()
+            return 1
 
-return $import_status
+        target = os.path.abspath(os.path.join("..", "newrepo"))
+        if not os.path.isdir(target):
+            try:
+                os.makedirs(target, exist_ok=True)
+            except OSError:
+                cleanup()
+                return 1
+
+        if subprocess.run(
+            ["git", "init", "-q"],
+            cwd=target,
+            check=False,
+        ).returncode != 0:
+            cleanup()
+            return 1
+        if branch:
+            subprocess.run(
+                ["git", "symbolic-ref", "HEAD", f"refs/heads/{branch}"],
+                cwd=target,
+                check=False,
+            )
+
+        with open(stream, "rb") as handle:
+            import_status = subprocess.run(
+                ["git", "fast-import"],
+                stdin=handle,
+                cwd=target,
+                check=False,
+            ).returncode
+        cleanup()
+
+        if import_status == 0 and branch:
+            import_status = subprocess.run(
+                ["git", "checkout", "-f"],
+                cwd=target,
+                check=False,
+            ).returncode
+        return import_status
+    except OSError:
+        cleanup()
+        return 1
+    finally:
+        cleanup()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

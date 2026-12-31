@@ -1,4 +1,45 @@
-#!/usr/bin/env fish
-# Show history since a date and the diff at the commit before it.
-git log --pretty=format:"%ad %an %h %B%-C()" --since="$argv" | less -S
-git diff --no-textconv (git rev-list -n 1 --before="$argv" HEAD)
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Show history since a date and the diff at the commit before it."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+
+from git_cmd import git_stdout
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    date = " ".join(args)
+    log = subprocess.Popen(
+        [
+            "git",
+            "log",
+            "--pretty=format:%ad %an %h %B%-C()",
+            f"--since={date}",
+        ],
+        stdout=subprocess.PIPE,
+    )
+    assert log.stdout is not None
+    less = shutil.which("less")
+    if less is not None:
+        pager = subprocess.Popen([less, "-S"], stdin=log.stdout)
+        log.stdout.close()
+        log.wait()
+        pager.wait()
+    else:
+        sys.stdout.buffer.write(log.communicate()[0])
+    commit = git_stdout(["rev-list", "-n", "1", f"--before={date}", "HEAD"])
+    command = ["git", "diff", "--no-textconv"]
+    if commit:
+        command.append(commit)
+    return subprocess.run(command, check=False).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

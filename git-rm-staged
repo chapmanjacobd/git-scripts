@@ -1,3 +1,30 @@
-#!/usr/bin/env fish
-# Reverse the staged diff in the working tree.
-git diff --cached | git apply --reverse
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Reverse the staged diff in the working tree."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    _ = argv
+    diff = subprocess.run(
+        ["git", "diff", "--cached"],
+        stdout=subprocess.PIPE,
+        check=False,
+    )
+    if diff.returncode != 0:
+        return diff.returncode
+    return subprocess.run(
+        ["git", "apply", "--reverse"],
+        input=diff.stdout,
+        check=False,
+    ).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

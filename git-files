@@ -1,10 +1,23 @@
-#!/usr/bin/env fish
-# Print changed paths from a commit, a revision range, or the working tree.
-#
-# A single commit means the changes introduced by that commit. Ranges such as
-# A..B, A...B, and A^! use git diff, or walk every commit with --log. With no
-# revision, read git status.
-set -l usage 'Usage: git files [options] [<commit>|<range>] [-- <pathspec>]
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Print changed paths from a commit, a revision range, or the working tree.
+
+A single commit means the changes introduced by that commit. Ranges such as
+A..B, A...B, and A^! use git diff, or walk every commit with --log. With no
+revision, read git status.
+"""
+
+from __future__ import annotations
+
+import sys
+
+from git_cmd import git_capture
+from git_io import configure_stdio
+
+configure_stdio()
+
+USAGE = """Usage: git files [options] [<commit>|<range>] [-- <pathspec>]
 
 Options:
   --class=<letters>       Status letters to include (default: AM); !! means ignored
@@ -16,227 +29,217 @@ Options:
   --status                Force git status, even with arguments
   --history               Force git diff/show, even without a revision
   --log                   Walk commits in ranges instead of diffing endpoints
-  -h, --help'
+  -h, --help"""
 
-set -l class AM
-set -l xy ''
-set -l field new
-set -l dimension both
-set -l mode auto
-set -l log_mode 0
-set -l args
 
-while set -q argv[1]
-    switch $argv[1]
-        case '--class=*'
-            set class (string replace -- '--class=' '' $argv[1])
-        case '--xy=*'
-            set xy (string replace -- '--xy=' '' $argv[1])
-        case --class
-            set -e argv[1]
-            if not set -q argv[1]
-                echo 'git files: --class needs a value' >&2
+def split_nul(text: str) -> list[str]:
+    """Split NUL-terminated records, dropping the trailing empty item."""
+    parts = text.split("\0")
+    if parts and parts[-1] == "":
+        parts.pop()
+    return parts
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    raw_args = sys.argv[1:] if argv is None else list(argv)
+    class_letters = "AM"
+    xy = ""
+    field = "new"
+    dimension = "both"
+    mode = "auto"
+    log_mode = False
+    args: list[str] = []
+
+    index = 0
+    while index < len(raw_args):
+        arg = raw_args[index]
+        if arg.startswith("--class="):
+            class_letters = arg.split("=", 1)[1]
+        elif arg.startswith("--xy="):
+            xy = arg.split("=", 1)[1]
+        elif arg == "--class":
+            index += 1
+            if index >= len(raw_args):
+                print("git files: --class needs a value", file=sys.stderr)
                 return 2
-            end
-            set class $argv[1]
-        case --xy
-            set -e argv[1]
-            if not set -q argv[1]
-                echo 'git files: --xy needs a value' >&2
+            class_letters = raw_args[index]
+        elif arg == "--xy":
+            index += 1
+            if index >= len(raw_args):
+                print("git files: --xy needs a value", file=sys.stderr)
                 return 2
-            end
-            set xy $argv[1]
-        case '--field=*'
-            set field (string replace -- '--field=' '' $argv[1])
-        case --field
-            set -e argv[1]
-            if not set -q argv[1]
-                echo 'git files: --field needs a value' >&2
+            xy = raw_args[index]
+        elif arg.startswith("--field="):
+            field = arg.split("=", 1)[1]
+        elif arg == "--field":
+            index += 1
+            if index >= len(raw_args):
+                print("git files: --field needs a value", file=sys.stderr)
                 return 2
-            end
-            set field $argv[1]
-        case --staged
-            set dimension staged
-        case --unstaged
-            set dimension unstaged
-        case --both
-            set dimension both
-        case --status
-            set mode status
-        case --history
-            set mode history
-        case --log
-            set log_mode 1
-        case -h --help
-            printf '%s\n' $usage
+            field = raw_args[index]
+        elif arg == "--staged":
+            dimension = "staged"
+        elif arg == "--unstaged":
+            dimension = "unstaged"
+        elif arg == "--both":
+            dimension = "both"
+        elif arg == "--status":
+            mode = "status"
+        elif arg == "--history":
+            mode = "history"
+        elif arg == "--log":
+            log_mode = True
+        elif arg in ("-h", "--help"):
+            print(USAGE)
             return 0
-        case --
-            set -e argv[1]
-            set args $args -- $argv
+        elif arg == "--":
+            args.extend(["--", *raw_args[index + 1 :]])
             break
-        case '-*'
-            set -a args $argv[1]
-        case '*'
-            set args $args $argv
+        elif arg.startswith("-"):
+            args.append(arg)
+        else:
+            args.extend(raw_args[index:])
             break
-    end
-    set -e argv[1]
-end
+        index += 1
 
-switch $field
-    case old new both
-    case '*'
-        echo "git files: invalid --field '$field' (want old, new, or both)" >&2
+    if field not in ("old", "new", "both"):
+        print(
+            f"git files: invalid --field '{field}' (want old, new, or both)",
+            file=sys.stderr,
+        )
         return 2
-end
+    if not class_letters:
+        print("git files: --class cannot be empty", file=sys.stderr)
+        return 2
 
-if test -z "$class"
-    echo 'git files: --class cannot be empty' >&2
-    return 2
-end
+    # A non-option argument is a revision. Everything after "--" is a pathspec.
+    revisions: list[str] = []
+    after_separator = False
+    for arg in args:
+        if after_separator:
+            continue
+        if arg == "--":
+            after_separator = True
+        elif not arg.startswith("-"):
+            revisions.append(arg)
 
-# A non-option argument is a revision. Everything after "--" is a pathspec.
-set -l revisions
-set -l after_separator 0
-for arg in $args
-    if test $after_separator = 1
-        continue
-    end
-    if test "$arg" = --
-        set after_separator 1
-    else if not string match -q -- '-*' "$arg"
-        set -a revisions $arg
-    end
-end
+    if mode == "auto":
+        mode = "history" if revisions else "status"
 
-if test $mode = auto
-    if test (count $revisions) -gt 0
-        set mode history
-    else
-        set mode status
-    end
-end
+    if mode == "history" and class_letters in ("unmerged", "??", "!!"):
+        print(
+            f"git files: '{class_letters}' is only available in the working tree",
+            file=sys.stderr,
+        )
+        return 2
 
-if test $mode = history; and test "$class" = unmerged -o "$class" = '??' -o "$class" = '!!'
-    echo "git files: '$class' is only available in the working tree" >&2
-    return 2
-end
+    if mode == "history":
+        detect = ["-M"]
+        if "C" in class_letters:
+            detect.extend(["-C"])
 
-if test $mode = history
-    set -l detect -M
-    if string match -q -- '*C*' "$class"
-        set detect -M -C
-    end
+        command_name = "diff"
+        if len(revisions) == 1:
+            revision = revisions[0]
+            if ".." not in revision and "^!" not in revision:
+                command_name = "show"
+        if log_mode and revisions and command_name == "diff":
+            command_name = "log"
 
-    set -l git_cmd git diff
-    if test (count $revisions) -eq 1
-        set -l rev $revisions[1]
-        if not string match -q -- '*..*' "$rev"; and not string match -q -- '*^!*' "$rev"
-            set git_cmd git show
-        end
-    end
-    if test $log_mode = 1; and test (count $revisions) -gt 0; and test "$git_cmd" = 'git diff'
-        set git_cmd git log
-    end
+        if command_name == "show":
+            command = [
+                "show",
+                "--format=",
+                "--name-status",
+                "-z",
+                *detect,
+                f"--diff-filter={class_letters}",
+                *args,
+            ]
+        elif command_name == "log":
+            command = [
+                "log",
+                "--reverse",
+                "--format=",
+                "--name-status",
+                "-z",
+                *detect,
+                f"--diff-filter={class_letters}",
+                *args,
+            ]
+        else:
+            command = [
+                "diff",
+                "--name-status",
+                "-z",
+                *detect,
+                f"--diff-filter={class_letters}",
+                *args,
+            ]
 
-    set -l entries
-    if test "$git_cmd" = 'git show'
-        set entries (command git show --format= --name-status -z $detect --diff-filter=$class $args | string split0)
-    else if test "$git_cmd" = 'git log'
-        set entries (command git log --reverse --format= --name-status -z $detect --diff-filter=$class $args | string split0)
-    else
-        set entries (command git diff --name-status -z $detect --diff-filter=$class $args | string split0)
-    end
+        entries = split_nul(git_capture(command).stdout)
+        position = 0
+        while position < len(entries):
+            kind = entries[position][:1]
+            if kind in ("R", "C"):
+                old = entries[position + 1] if position + 1 < len(entries) else ""
+                new = entries[position + 2] if position + 2 < len(entries) else ""
+                if field == "old":
+                    print(old)
+                elif field == "new":
+                    print(new)
+                else:
+                    print(f"{old} -> {new}")
+                position += 3
+            else:
+                path = entries[position + 1] if position + 1 < len(entries) else ""
+                print(path)
+                position += 2
+        return 0
 
-    set -l i 1
-    while test $i -le (count $entries)
-        set -l kind (string sub -l 1 -- "$entries[$i]")
-        set -l next (math $i + 1)
-        if test "$kind" = R -o "$kind" = C
-            set -l old $entries[$next]
-            set -l next2 (math $i + 2)
-            set -l new $entries[$next2]
-            switch $field
-                case old
-                    printf '%s\n' "$old"
-                case new
-                    printf '%s\n' "$new"
-                case both
-                    printf '%s -> %s\n' "$old" "$new"
-            end
-            set i (math $i + 3)
-        else
-            printf '%s\n' "$entries[$next]"
-            set i (math $i + 2)
-        end
-    end
-    return
-end
+    ignored = ["--ignored"] if "!" in class_letters else []
+    entries = split_nul(git_capture(["status", "-z", *ignored, *args]).stdout)
+    position = 0
+    while position < len(entries):
+        entry = entries[position]
+        x = entry[0] if len(entry) >= 1 else ""
+        y = entry[1] if len(entry) >= 2 else ""
+        path = entry[3:]
+        old = ""
 
-set -l ignored
-if string match -q -- '*!*' "$class"
-    set ignored --ignored
-end
-set -l entries (command git status -z $ignored $args | string split0)
-set -l i 1
-while test $i -le (count $entries)
-    set -l entry $entries[$i]
-    set -l x (string sub -s 1 -l 1 -- "$entry")
-    set -l y (string sub -s 2 -l 1 -- "$entry")
-    set -l path (string sub -s 4 -- "$entry")
-    set -l old ''
+        if x in ("R", "C"):
+            position += 1
+            if position < len(entries):
+                old = entries[position]
 
-    if contains -- "$x" R C
-        set -l next (math $i + 1)
-        set old $entries[$next]
-        set i (math $i + 1)
-    end
+        matched = False
+        if xy:
+            if x + y == xy:
+                matched = True
+        elif class_letters == "unmerged":
+            if x + y in ("DD", "AU", "UD", "UA", "DU", "AA", "UU"):
+                matched = True
+        else:
+            letters = list(class_letters)
+            if dimension == "staged":
+                matched = x in letters
+            elif dimension == "unstaged":
+                matched = y in letters
+            else:
+                matched = x in letters or y in letters
 
-    set -l matched 0
-    if test -n "$xy"
-        if test "$x$y" = "$xy"
-            set matched 1
-        end
-    else if test "$class" = unmerged
-        if contains -- "$x$y" DD AU UD UA DU AA UU
-            set matched 1
-        end
-    else
-        set -l letters (string split '' $class)
-        switch $dimension
-            case staged
-                if contains -- $x $letters
-                    set matched 1
-                end
-            case unstaged
-                if contains -- $y $letters
-                    set matched 1
-                end
-            case both
-                if contains -- $x $letters; or contains -- $y $letters
-                    set matched 1
-                end
-        end
-    end
+        if matched:
+            if field == "old":
+                print(old if old else path)
+            elif field == "new":
+                print(path)
+            else:
+                print(f"{old} -> {path}" if old else path)
 
-    if test $matched = 1
-        switch $field
-            case old
-                if test -n "$old"
-                    printf '%s\n' "$old"
-                else
-                    printf '%s\n' "$path"
-                end
-            case new
-                printf '%s\n' "$path"
-            case both
-                if test -n "$old"
-                    printf '%s -> %s\n' "$old" "$path"
-                else
-                    printf '%s\n' "$path"
-                end
-        end
-    end
+        position += 1
+    return 0
 
-    set i (math $i + 1)
-end
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

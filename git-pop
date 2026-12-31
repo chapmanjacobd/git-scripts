@@ -1,26 +1,55 @@
-#!/usr/bin/env fish
-# Move the current commit onto a new branch and reset HEAD to its parent.
-set branch $argv[1]
-set commit $argv[2]
-set commit (test -n "$commit"; and echo $commit; or echo HEAD)
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
 
-# derive branch name from commit message if not provided
-if test -z "$branch"
-    set msg (git log -1 --pretty=%s $commit)
-    set branch (string lower $msg | string replace -ra '[^a-z0-9]+' '-' | string trim -c '-')
-end
+"""Move the current commit onto a new branch and reset HEAD to its parent."""
 
-# prevent overwrite
-if git show-ref --verify --quiet refs/heads/$branch
-    echo "branch already exists: $branch" >&2
-    return 1
-end
+from __future__ import annotations
 
-command git switch -c $branch $commit
-or return
+import re
+import subprocess
+import sys
 
-git switch -
-or return
+from git_cmd import git_stdout
 
-echo "git pop: $branch keeps $commit; if interrupted, finish with: git reset --keep $commit^" >&2
-git reset --keep "$commit^"
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    branch = args[0] if args else ""
+    commit = args[1] if len(args) > 1 and args[1] else "HEAD"
+
+    # derive branch name from commit message if not provided
+    if not branch:
+        message = git_stdout(["log", "-1", "--pretty=%s", commit])
+        branch = re.sub(r"[^a-z0-9]+", "-", message.lower()).strip("-")
+
+    if subprocess.run(
+        ["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"],
+        check=False,
+    ).returncode == 0:
+        print(f"branch already exists: {branch}", file=sys.stderr)
+        return 1
+
+    status = subprocess.run(
+        ["git", "switch", "-c", branch, commit],
+        check=False,
+    ).returncode
+    if status != 0:
+        return status
+    status = subprocess.run(["git", "switch", "-"], check=False).returncode
+    if status != 0:
+        return status
+
+    print(
+        f"git pop: {branch} keeps {commit}; if interrupted, finish with: "
+        f"git reset --keep {commit}^",
+        file=sys.stderr,
+    )
+    return subprocess.run(
+        ["git", "reset", "--keep", f"{commit}^"],
+        check=False,
+    ).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

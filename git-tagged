@@ -1,4 +1,22 @@
-#!/usr/bin/env bash
-# Describe the current commit by its exact tag.
-set -euo pipefail
-exec git describe --tags --exact-match "$@"
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Describe the current commit by its exact tag."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    return subprocess.run(
+        ["git", "describe", "--tags", "--exact-match", *args],
+        check=False,
+    ).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

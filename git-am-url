@@ -1,3 +1,24 @@
-#!/usr/bin/env fish
-# Download a patch from <url>.patch and apply it with git am.
-curl -L $argv.patch | git am
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Download a patch from <url>.patch and apply it with git am."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    urls = [f"{arg}.patch" for arg in args]
+    curl = subprocess.Popen(["curl", "-L", *urls], stdout=subprocess.PIPE)
+    assert curl.stdout is not None
+    result = subprocess.run(["git", "am"], stdin=curl.stdout, check=False)
+    curl.wait()
+    return result.returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

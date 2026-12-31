@@ -1,4 +1,23 @@
-#!/usr/bin/env fish
-# Show the diff and discard unstaged modifications to tracked files.
-git diff
-git restore (git-files --xy=MM)
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Show the diff and discard unstaged modifications to tracked files."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+from git_cmd import capture_sibling
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    _ = argv
+    subprocess.run(["git", "diff"], check=False)
+    files = capture_sibling("git-files", ["--xy=MM"]).stdout.splitlines()
+    return subprocess.run(["git", "restore", *files], check=False).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

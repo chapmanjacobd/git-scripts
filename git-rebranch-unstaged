@@ -1,40 +1,61 @@
-#!/usr/bin/env fish
-# Move uncommitted changes from main onto a new branch and commit them.
-if test (count $argv) -ne 1
-    echo 'usage: git rebranch-unstaged <new-branch>' >&2
-    return 2
-end
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
 
-set -l branch $argv[1]
-set -l dir (dirname (status --current-filename))
+"""Move uncommitted changes from main onto a new branch and commit them."""
 
-git stash push --all --message "git rebranch-unstaged"
-or return
+from __future__ import annotations
 
-git switch main
-or return
+import subprocess
+import sys
 
-if not git pull
-    echo "git rebranch-unstaged: git pull failed; changes are in the stash from git stash list" >&2
-    return 1
-end
+from git_cmd import capture_sibling
 
-git stash pop
-or return
 
-command git switch -c $branch
-or return
+def run_git(args: list[str]) -> int:
+    """Run git with inherited stdio and return its status."""
+    return subprocess.run(["git", *args], check=False).returncode
 
-git add -A
-or return
 
-if git diff --cached --quiet
-    echo "git rebranch-unstaged: no changes to commit" >&2
-    return 0
-end
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    if len(args) != 1:
+        print("usage: git rebranch-unstaged <new-branch>", file=sys.stderr)
+        return 2
 
-set -l message ($dir/git-wip-message --staged)
-if test -z "$message"
-    set message "WIP"
-end
-git commit -m "$message"
+    branch = args[0]
+    status = run_git(["stash", "push", "--all", "--message", "git rebranch-unstaged"])
+    if status != 0:
+        return status
+    status = run_git(["switch", "main"])
+    if status != 0:
+        return status
+    if run_git(["pull"]) != 0:
+        print(
+            "git rebranch-unstaged: git pull failed; changes are in the stash "
+            "from git stash list",
+            file=sys.stderr,
+        )
+        return 1
+    status = run_git(["stash", "pop"])
+    if status != 0:
+        return status
+    status = run_git(["switch", "-c", branch])
+    if status != 0:
+        return status
+    status = run_git(["add", "-A"])
+    if status != 0:
+        return status
+    if run_git(["diff", "--cached", "--quiet"]) == 0:
+        print("git rebranch-unstaged: no changes to commit", file=sys.stderr)
+        return 0
+    message = " ".join(
+        capture_sibling("git-wip-message", ["--staged"]).stdout.splitlines()
+    )
+    if not message:
+        message = "WIP"
+    return run_git(["commit", "-m", message])
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

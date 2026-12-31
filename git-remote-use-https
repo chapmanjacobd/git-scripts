@@ -1,24 +1,44 @@
-#!/usr/bin/env fish
-# Update the origin remote URL to use https:// instead of git@.
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
 
-if not git rev-parse --git-dir >/dev/null 2>&1
-    echo "Error: Not in a Git repository."
-    return 1
-end
+"""Update the origin remote URL to use https:// instead of git@."""
 
-set current_url (git config --get remote.origin.url)
+from __future__ import annotations
 
-switch $current_url
-    case 'git@github.com:*'
-        set new_url (string replace 'git@github.com:' 'https://github.com/' $current_url)
-    case 'git@gitlab.com:*'
-        set new_url (string replace 'git@gitlab.com:' 'https://gitlab.com/' $current_url)
-    case 'git@bitbucket.org:*'
-        set new_url (string replace 'git@bitbucket.org:' 'https://bitbucket.org/' $current_url)
-    case '*'
-        echo "The origin URL is already in the correct format or is not supported."
+import subprocess
+import sys
+
+from git_cmd import git_stdout
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    _ = argv
+    if subprocess.run(
+        ["git", "rev-parse", "--git-dir"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    ).returncode != 0:
+        print("Error: Not in a Git repository.")
+        return 1
+    current_url = git_stdout(["config", "--get", "remote.origin.url"])
+    mapping = (
+        ("git@github.com:", "https://github.com/"),
+        ("git@gitlab.com:", "https://gitlab.com/"),
+        ("git@bitbucket.org:", "https://bitbucket.org/"),
+    )
+    new_url = None
+    for prefix, replacement in mapping:
+        if current_url.startswith(prefix):
+            new_url = replacement + current_url[len(prefix):]
+            break
+    if new_url is None:
+        print("The origin URL is already in the correct format or is not supported.")
         return 0
-end
+    subprocess.run(["git", "remote", "set-url", "origin", new_url], check=False)
+    return subprocess.run(["git", "remote", "-v"], check=False).returncode
 
-git remote set-url origin $new_url
-git remote -v
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

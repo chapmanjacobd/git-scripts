@@ -1,74 +1,146 @@
-#!/usr/bin/env fish
-# Apply a patch to an isolated index and commit it to HEAD.
-if test (count $argv) -eq 0
-    echo "Usage: git applyhead <patch-file>"
-    return 1
-end
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
 
-set -l patch_file $argv[1]
-if not test -f $patch_file
-    echo "Error: Patch file '$patch_file' not found."
-    return 1
-end
+"""Apply a patch to an isolated index and commit it to HEAD."""
 
-# Isolate the index so a failed or interrupted apply leaves the real one alone.
-# Resolve it with --path-format=absolute: a relative GIT_INDEX_FILE is
-# interpreted from the repository root, not from the current directory, and
-# --git-path also handles linked worktrees.
-set -l temp_index (git rev-parse --path-format=absolute --git-path temp-index)
-if test -z "$temp_index"
-    echo "Error: not inside a git repository." >&2
-    return 1
-end
-set -gx GIT_INDEX_FILE $temp_index
-git read-tree HEAD
-# read-tree leaves no stat data, and `git apply --index` needs a matching index.
-git update-index --refresh >/dev/null 2>&1
+from __future__ import annotations
 
-set -l tree_hash
-set -l commit_hash
-set -l applied 0
-if git apply --index $patch_file
-    set applied 1
-    set tree_hash (git write-tree)
-    set commit_hash (git commit-tree $tree_hash -p HEAD -m "Apply patch: "(basename $patch_file))
-end
+import os
+import subprocess
+import sys
+from pathlib import Path
 
-# The temporary index is no longer needed once the tree has been written.
-set -e GIT_INDEX_FILE
-rm -f $temp_index
+from git_cmd import git_capture
 
-if test $applied = 0
-    echo "Error: Patch failed to apply cleanly." >&2
-    return 1
-end
 
-if test -z "$tree_hash"
-    echo "Error: could not write the patched tree." >&2
-    return 1
-end
-
-if test -z "$commit_hash"
-    echo "Error: could not create the commit; the patch is applied in the worktree." >&2
-    return 1
-end
-
-# Print the new commit before moving HEAD so an interrupt here is recoverable.
-echo "Creating commit $commit_hash from patch."
-if not git update-ref HEAD $commit_hash
-    echo "Error: could not move HEAD; the patch is applied but not committed." >&2
-    return 1
-end
-
-# Sync only the paths this commit changed, so unrelated staged work survives.
-# diff-tree reports paths from the repository root, so reset from there too.
-set -l toplevel (git rev-parse --show-toplevel)
-set -l changed (git diff-tree --no-commit-id --name-only -r --no-renames $commit_hash)
-if test (count $changed) -gt 0
-    git -C $toplevel reset -q -- $changed
-    or begin
-        echo "Error: HEAD moved but the index was not synced; run: git -C $toplevel reset -- $changed" >&2
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    if not args:
+        print("Usage: git applyhead <patch-file>")
         return 1
-    end
-end
-echo "Successfully created commit $commit_hash from patch."
+    patch_file = args[0]
+    if not os.path.isfile(patch_file):
+        print(f"Error: Patch file '{patch_file}' not found.")
+        return 1
+
+    # Isolate the index so a failed or interrupted apply leaves the real one
+    # alone. Resolve it with --path-format=absolute: a relative GIT_INDEX_FILE
+    # is interpreted from the repository root, not from the current directory,
+    # and --git-path also handles linked worktrees.
+    result = git_capture(
+        ["rev-parse", "--path-format=absolute", "--git-path", "temp-index"]
+    )
+    temp_index = result.stdout.rstrip("\n") if result.returncode == 0 else ""
+    if not temp_index:
+        print("Error: not inside a git repository.", file=sys.stderr)
+        return 1
+
+    env = os.environ.copy()
+    env["GIT_INDEX_FILE"] = temp_index
+
+    def run(args_list: list[str], *, capture: bool = False) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", *args_list],
+            env=env,
+            text=True,
+            encoding="utf-8",
+            errors="surrogateescape",
+            capture_output=capture,
+            check=False,
+        )
+
+    run(["read-tree", "HEAD"])
+    # read-tree leaves no stat data, and `git apply --index` needs a matching index.
+    subprocess.run(
+        ["git", "update-index", "--refresh"],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+
+    tree_hash = ""
+    commit_hash = ""
+    applied = False
+    if run(["apply", "--index", patch_file]).returncode == 0:
+        applied = True
+        written = run(["write-tree"], capture=True)
+        tree_hash = written.stdout.rstrip("\n") if written.returncode == 0 else ""
+        if tree_hash:
+            committed = run(
+                [
+                    "commit-tree",
+                    tree_hash,
+                    "-p",
+                    "HEAD",
+                    "-m",
+                    f"Apply patch: {os.path.basename(patch_file)}",
+                ],
+                capture=True,
+            )
+            commit_hash = (
+                committed.stdout.rstrip("\n") if committed.returncode == 0 else ""
+            )
+
+    # The temporary index is no longer needed once the tree has been written.
+    try:
+        Path(temp_index).unlink()
+    except FileNotFoundError:
+        pass
+
+    if not applied:
+        print("Error: Patch failed to apply cleanly.", file=sys.stderr)
+        return 1
+    if not tree_hash:
+        print("Error: could not write the patched tree.", file=sys.stderr)
+        return 1
+    if not commit_hash:
+        print(
+            "Error: could not create the commit; the patch is applied in the worktree.",
+            file=sys.stderr,
+        )
+        return 1
+
+    # Print the new commit before moving HEAD so an interrupt here is recoverable.
+    print(f"Creating commit {commit_hash} from patch.")
+    if subprocess.run(
+        ["git", "update-ref", "HEAD", commit_hash],
+        check=False,
+    ).returncode != 0:
+        print(
+            "Error: could not move HEAD; the patch is applied but not committed.",
+            file=sys.stderr,
+        )
+        return 1
+
+    # Sync only the paths this commit changed, so unrelated staged work survives.
+    # diff-tree reports paths from the repository root, so reset from there too.
+    toplevel = git_capture(["rev-parse", "--show-toplevel"]).stdout.rstrip("\n")
+    changed = git_capture(
+        [
+            "diff-tree",
+            "--no-commit-id",
+            "--name-only",
+            "-r",
+            "--no-renames",
+            commit_hash,
+        ]
+    ).stdout.splitlines()
+    if changed:
+        if subprocess.run(
+            ["git", "-C", toplevel, "reset", "-q", "--", *changed],
+            check=False,
+        ).returncode != 0:
+            print(
+                f"Error: HEAD moved but the index was not synced; run: "
+                f"git -C {toplevel} reset -- {' '.join(changed)}",
+                file=sys.stderr,
+            )
+            return 1
+    print(f"Successfully created commit {commit_hash} from patch.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

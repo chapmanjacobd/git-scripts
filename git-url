@@ -1,154 +1,169 @@
-#!/usr/bin/env fish
-# Print the web URL for a path at the current branch.
-function _debug
-    if set -q GIT_URL_DEBUG
-        echo "$argv" >&2
-    end
-end
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
 
-set -l force_main 0
-set -l args
+"""Print the web URL for a path at the current branch."""
 
-for a in $argv
-    switch $a
-        case --main
-            set force_main 1
-        case '*'
-            set args $args $a
-    end
-end
+from __future__ import annotations
 
-if test (count $args) -eq 0
-    set args "."
-end
+import os
+import re
+import subprocess
+import sys
 
-for path in $args
-    if not test -e "$path"
-        echo "Error: '$path' does not exist." >&2
-        continue
-    end
+from git_cmd import git_capture
 
-    set -l abs_path (realpath "$path")
-    set -l search_dir "$abs_path"
-    if test -f "$abs_path"
-        set search_dir (dirname "$abs_path")
-    end
 
-    set -l git_root (git -C "$search_dir" rev-parse --show-toplevel 2>/dev/null)
-    if test -z "$git_root"
-        echo "Error: '$path' is not in a git repo." >&2
-        continue
-    end
+def debug(message: str) -> None:
+    """Print a debug line when GIT_URL_DEBUG is set."""
+    if "GIT_URL_DEBUG" in os.environ:
+        print(message, file=sys.stderr)
 
-    set -l remote (git -C "$git_root" remote get-url origin 2>/dev/null)
-    if test -z "$remote"
-        echo "Error: no origin remote." >&2
-        continue
-    end
-    _debug "remote=$remote"
 
-    if test $force_main -eq 1
-        for b in main master
-            if git -C "$git_root" show-ref --verify --quiet "refs/heads/$b"
-                set branch $b
-                break
-            end
-        end
-        if test -z "$branch"
-            set branch (git -C "$git_root" rev-parse --short HEAD 2>/dev/null)
-        end
-    else
-        set branch (git -C "$git_root" rev-parse --abbrev-ref HEAD 2>/dev/null)
-        if test "$branch" = HEAD -o -z "$branch"
-            set branch (git -C "$git_root" rev-parse --short HEAD 2>/dev/null)
-        end
-    end
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    raw_args = sys.argv[1:] if argv is None else list(argv)
+    force_main = False
+    args: list[str] = []
+    for arg in raw_args:
+        if arg == "--main":
+            force_main = True
+        else:
+            args.append(arg)
+    if not args:
+        args = ["."]
 
-    if test -z "$branch"
-        echo "Error: no branch or commit." >&2
-        continue
-    end
+    for path in args:
+        if not os.path.exists(path):
+            print(f"Error: '{path}' does not exist.", file=sys.stderr)
+            continue
 
-    set -l host ""
-    set -l user_repo ""
-    set -l base_template ""
+        abs_path = os.path.realpath(path)
+        search_dir = os.path.dirname(abs_path) if os.path.isfile(abs_path) else abs_path
 
-    # git@host:user/repo.git
-    set -l m (string match -r -g '^git@([^:]+):(.+?)(?:\.git)?$' "$remote")
-    if test -n "$m"
-        set host $m[1]
-        set user_repo $m[2]
-        set base_template "https://$host/$user_repo"
-    else
-        # ssh://git@host/user/repo.git
-        set -l m (string match -r -g '^ssh://git@([^/]+)/(.+?)(?:\.git)?$' "$remote")
-        if test -n "$m"
-            set host $m[1]
-            set user_repo $m[2]
-            set base_template "https://$host/$user_repo"
-        else
-            # https://host/user/repo.git
-            set -l m (string match -r -g '^(https?)://([^/]+)/(.+?)(?:\.git)?$' "$remote")
-            if test -n "$m"
-                set scheme $m[1]
-                set host $m[2]
-                set user_repo $m[3]
-                set base_template "$scheme://$host/$user_repo"
-            else
-                echo "Error: unrecognized remote format: $remote" >&2
-                continue
-            end
-        end
-    end
+        root_result = git_capture(
+            ["-C", search_dir, "rev-parse", "--show-toplevel"]
+        )
+        git_root = (
+            root_result.stdout.rstrip("\n") if root_result.returncode == 0 else ""
+        )
+        if not git_root:
+            print(f"Error: '{path}' is not in a git repo.", file=sys.stderr)
+            continue
 
-    _debug "host=$host user_repo=$user_repo base=$base_template"
+        remote_result = git_capture(
+            ["-C", git_root, "remote", "get-url", "origin"]
+        )
+        remote = (
+            remote_result.stdout.rstrip("\n") if remote_result.returncode == 0 else ""
+        )
+        if not remote:
+            print("Error: no origin remote.", file=sys.stderr)
+            continue
+        debug(f"remote={remote}")
 
-    set -l service github
-    if string match -qi '*gitlab*' "$host"
-        set service gitlab
-    else if string match -qi '*bitbucket*' "$host"
-        set service bitbucket
-    end
+        branch = ""
+        if force_main:
+            for candidate in ("main", "master"):
+                if subprocess.run(
+                    [
+                        "git",
+                        "-C",
+                        git_root,
+                        "show-ref",
+                        "--verify",
+                        "--quiet",
+                        f"refs/heads/{candidate}",
+                    ],
+                    check=False,
+                ).returncode == 0:
+                    branch = candidate
+                    break
+            if not branch:
+                branch = git_capture(
+                    ["-C", git_root, "rev-parse", "--short", "HEAD"]
+                ).stdout.rstrip("\n")
+        else:
+            branch_result = git_capture(
+                ["-C", git_root, "rev-parse", "--abbrev-ref", "HEAD"]
+            )
+            branch = (
+                branch_result.stdout.rstrip("\n")
+                if branch_result.returncode == 0
+                else ""
+            )
+            if branch == "HEAD" or not branch:
+                branch = git_capture(
+                    ["-C", git_root, "rev-parse", "--short", "HEAD"]
+                ).stdout.rstrip("\n")
 
-    set -l rel_path (string replace -r "^$git_root/?" "" "$abs_path")
-    if test "$abs_path" = "$git_root" -o -z "$rel_path"
-        set target root
-        set rel_path ""
-    else if test -d "$abs_path"
-        set target tree
-    else
-        set target blob
-    end
+        if not branch:
+            print("Error: no branch or commit.", file=sys.stderr)
+            continue
 
-    switch $service
-        case gitlab
-            switch $target
-                case root
-                    set url "$base_template/-/tree/$branch"
-                case tree
-                    set url "$base_template/-/tree/$branch/$rel_path"
-                case blob
-                    set url "$base_template/-/blob/$branch/$rel_path"
-            end
+        host = ""
+        user_repo = ""
+        base_template = ""
 
-        case bitbucket
-            switch $target
-                case root
-                    set url "$base_template/src/$branch"
-                case tree blob
-                    set url "$base_template/src/$branch/$rel_path"
-            end
+        match = re.match(r"^git@([^:]+):(.+?)(?:\.git)?$", remote)
+        if match:
+            host, user_repo = match.group(1), match.group(2)
+            base_template = f"https://{host}/{user_repo}"
+        else:
+            match = re.match(r"^ssh://git@([^/]+)/(.+?)(?:\.git)?$", remote)
+            if match:
+                host, user_repo = match.group(1), match.group(2)
+                base_template = f"https://{host}/{user_repo}"
+            else:
+                match = re.match(r"^(https?)://([^/]+)/(.+?)(?:\.git)?$", remote)
+                if match:
+                    scheme, host, user_repo = match.groups()
+                    base_template = f"{scheme}://{host}/{user_repo}"
+                else:
+                    print(f"Error: unrecognized remote format: {remote}", file=sys.stderr)
+                    continue
 
-        case github
-            switch $target
-                case root
-                    set url "$base_template/tree/$branch"
-                case tree
-                    set url "$base_template/tree/$branch/$rel_path"
-                case blob
-                    set url "$base_template/blob/$branch/$rel_path"
-            end
-    end
+        debug(f"host={host} user_repo={user_repo} base={base_template}")
 
-    echo $url
-end
+        lowered_host = host.lower()
+        if "gitlab" in lowered_host:
+            service = "gitlab"
+        elif "bitbucket" in lowered_host:
+            service = "bitbucket"
+        else:
+            service = "github"
+
+        rel_path = re.sub(rf"^{re.escape(git_root)}/?", "", abs_path, count=1)
+        if abs_path == git_root or not rel_path:
+            target = "root"
+            rel_path = ""
+        elif os.path.isdir(abs_path):
+            target = "tree"
+        else:
+            target = "blob"
+
+        if service == "gitlab":
+            if target == "root":
+                url = f"{base_template}/-/tree/{branch}"
+            elif target == "tree":
+                url = f"{base_template}/-/tree/{branch}/{rel_path}"
+            else:
+                url = f"{base_template}/-/blob/{branch}/{rel_path}"
+        elif service == "bitbucket":
+            if target == "root":
+                url = f"{base_template}/src/{branch}"
+            else:
+                url = f"{base_template}/src/{branch}/{rel_path}"
+        else:
+            if target == "root":
+                url = f"{base_template}/tree/{branch}"
+            elif target == "tree":
+                url = f"{base_template}/tree/{branch}/{rel_path}"
+            else:
+                url = f"{base_template}/blob/{branch}/{rel_path}"
+
+        print(url)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

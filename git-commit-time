@@ -1,9 +1,25 @@
-#!/usr/bin/env fish
-set -l commit HEAD
-if test (count $argv) -gt 0
-    set commit $argv[1]
-end
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
 
-# %cI is strict ISO 8601 with the committer's timezone, which
-# git commits-since (and `git log --since`) accepts directly.
-git show -s --format=%cI $commit
+"""Print a commit's committer time as strict ISO 8601."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    commit = args[0] if args else "HEAD"
+    # %cI is strict ISO 8601 with the committer's timezone, which
+    # git commits-since (and `git log --since`) accepts directly.
+    return subprocess.run(
+        ["git", "show", "-s", "--format=%cI", commit],
+        check=False,
+    ).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

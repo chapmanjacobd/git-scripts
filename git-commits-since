@@ -1,11 +1,30 @@
-#!/usr/bin/env fish
-# List commits since a date or time.
-if test (count $argv) -eq 0
-    echo "usage: git commits-since <time>" >&2
-    echo "  <time> accepts ISO 8601 output from git commit-time, or any git date such as \"2 days ago\"" >&2
-    return 1
-end
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
 
-set -l since $argv[1]
+"""List commits since a date or time."""
 
-git log --since="$since" --format=%H
+from __future__ import annotations
+
+import subprocess
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    if not args:
+        print("usage: git commits-since <time>", file=sys.stderr)
+        print(
+            '  <time> accepts ISO 8601 output from git commit-time, '
+            'or any git date such as "2 days ago"',
+            file=sys.stderr,
+        )
+        return 1
+    return subprocess.run(
+        ["git", "log", f"--since={args[0]}", "--format=%H"],
+        check=False,
+    ).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

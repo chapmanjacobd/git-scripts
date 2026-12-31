@@ -1,3 +1,41 @@
-#!/usr/bin/env fish
-# Show TODO lines added relative to main.
-git --no-pager diff -U0 main | grep '^+.*TODO' | sed 's/^+//' | git --no-pager grep -nFf - 2>/dev/null
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Show TODO lines added relative to main."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    _ = argv
+    diff = subprocess.run(
+        ["git", "--no-pager", "diff", "-U0", "main"],
+        text=True,
+        encoding="utf-8",
+        errors="surrogateescape",
+        capture_output=True,
+        check=False,
+    )
+    patterns = [
+        line[1:]
+        for line in diff.stdout.splitlines()
+        if line.startswith("+") and "TODO" in line
+    ]
+    grep_input = "".join(f"{pattern}\n" for pattern in patterns)
+    return subprocess.run(
+        ["git", "--no-pager", "grep", "-nFf", "-"],
+        input=grep_input,
+        text=True,
+        encoding="utf-8",
+        errors="surrogateescape",
+        stderr=subprocess.DEVNULL,
+        check=False,
+    ).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

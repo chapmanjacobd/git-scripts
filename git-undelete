@@ -1,29 +1,65 @@
-#!/usr/bin/env fish
-# Restore a deleted file from the commit before its deletion.
-# With --pick, choose one with fzf first.
-set -l file
-if test "$argv[1]" = --pick
-    set file (git log --diff-filter=D --summary | grep "delete mode" | awk '{print $4}' | sort -u | fzf --prompt="Select file to restore: ")
-    if test -z "$file"
-        return 0
-    end
-    set -l commit (git rev-list -n 1 HEAD -- "$file")
-    git checkout $commit~1 -- "$file"
-    return $status
-end
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
 
-set file $argv[1]
-if test -z "$file"
-    echo "Usage: git undelete <file_path>"
+"""Restore a deleted file from the commit before its deletion.
+
+With --pick, choose one with fzf first.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+from git_cmd import git_capture, git_stdout
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    if args and args[0] == "--pick":
+        summary = git_capture(["log", "--diff-filter=D", "--summary"]).stdout
+        candidates: set[str] = set()
+        for line in summary.splitlines():
+            if "delete mode" in line:
+                fields = line.split()
+                if len(fields) >= 4:
+                    candidates.add(fields[3])
+        listed = "".join(f"{name}\n" for name in sorted(candidates))
+        selected = subprocess.run(
+            ["fzf", "--prompt=Select file to restore: "],
+            input=listed,
+            text=True,
+            encoding="utf-8",
+            errors="surrogateescape",
+            stdout=subprocess.PIPE,
+            check=False,
+        ).stdout.strip()
+        if not selected:
+            return 0
+        commit = git_stdout(["rev-list", "-n", "1", "HEAD", "--", selected])
+        return subprocess.run(
+            ["git", "checkout", f"{commit}~1", "--", selected],
+            check=False,
+        ).returncode
+
+    file_path = args[0] if args else ""
+    if not file_path:
+        print("Usage: git undelete <file_path>")
+        return 1
+    commit = git_stdout(
+        ["log", "-n", "1", "--diff-filter=D", "--format=%H", "--", file_path]
+    )
+    if commit:
+        result = subprocess.run(
+            ["git", "checkout", f"{commit}^", "--", file_path],
+            check=False,
+        )
+        print(f"Restored {file_path} from commit {commit}")
+        return result.returncode
+    print(f"Error: Could not find deletion history for {file_path}")
     return 1
-end
 
-set -l commit (git log -n 1 --diff-filter=D --format=%H -- "$file")
 
-if test -n "$commit"
-    git checkout "$commit^" -- "$file"
-    echo "Restored $file from commit $commit"
-else
-    echo "Error: Could not find deletion history for $file"
-    return 1
-end
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

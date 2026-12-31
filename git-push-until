@@ -1,108 +1,183 @@
-#!/usr/bin/env fish
-# Push only the commits reachable from <rev>, leaving later local commits unpushed.
-set -l name 'git push-until'
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
 
-argparse -n $name 'f/force' 'n/dry-run' 'h/help' -- $argv
-or exit 1
+"""Push only the commits reachable from <rev>, leaving later local commits unpushed."""
 
-if set -q _flag_help
-    echo "usage: $name <rev> [remote] [branch]"
-    echo
-    echo 'Push the commits up to <rev> to remote/branch; commits after <rev> stay local.'
-    echo
-    echo 'arguments:'
-    echo '  <rev>     last commit to push (sha, tag, HEAD~2, ...)'
-    echo '  [remote]  default: origin'
-    echo '  [branch]  default: the branch the current branch tracks, else the current branch'
-    echo
-    echo 'options:'
-    echo '  -n, --dry-run  print the push command instead of running it'
-    echo '  -f, --force    allow rewinding the remote branch (still --force-with-lease)'
-    exit 0
-end
+from __future__ import annotations
 
-if test (count $argv) -lt 1 -o (count $argv) -gt 3
-    echo "usage: $name <rev> [remote] [branch]" >&2
-    exit 1
-end
+import subprocess
+import sys
 
-set -l rev $argv[1]
+from git_cmd import git_capture, git_stdout
 
-# The current branch's upstream, split into remote and branch names.
-set -l upstream (git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null)
-set -l upstream_remote
-set -l upstream_branch
-if test -n "$upstream"
-    set upstream_remote (string replace -r '/.*' '' -- $upstream)
-    set upstream_branch (string replace -r '^[^/]*/' '' -- $upstream)
-end
+NAME = "git push-until"
+USAGE = f"""usage: {NAME} <rev> [remote] [branch]
 
-set -l remote origin
-if test (count $argv) -ge 2
-    set remote $argv[2]
-else if test -n "$upstream_remote"
-    set remote $upstream_remote
-end
+Push the commits up to <rev> to remote/branch; commits after <rev> stay local.
 
-set -l commit (git rev-parse --verify --quiet "$rev^{commit}")
-if test -z "$commit"
-    echo "$name: '$rev' does not resolve to a commit" >&2
-    exit 1
-end
+arguments:
+  <rev>     last commit to push (sha, tag, HEAD~2, ...)
+  [remote]  default: origin
+  [branch]  default: the branch the current branch tracks, else the current branch
 
-set -l branch
-if test (count $argv) -ge 3
-    set branch $argv[3]
-else if test -n "$upstream_branch"
-    set branch $upstream_branch
-else
-    set branch (git symbolic-ref --quiet --short HEAD 2>/dev/null)
-end
-if test -z "$branch"
-    echo "$name: cannot determine a branch name; pass it as the third argument" >&2
-    exit 1
-end
+options:
+  -n, --dry-run  print the push command instead of running it
+  -f, --force    allow rewinding the remote branch (still --force-with-lease)"""
 
-set -l rref "refs/remotes/$remote/$branch"
-set -l rsha (git rev-parse --verify --quiet $rref)
-set -l rewind 0
-set -l range
-if test -z "$rsha"
-    set range $commit
-else if test "$rsha" = "$commit"
-    echo "$name: $remote/$branch is already at $rev" >&2
-    exit 0
-else if git merge-base --is-ancestor $rsha $commit
-    set range "$rref..$commit"
-else
-    # Target is not ahead of the remote: rewinding or diverging.
-    if not set -q _flag_force
-        echo "$name: $remote/$branch has commits that $rev does not contain" >&2
-        echo "$name: pushing $rev would rewind that branch; re-run with --force to do it anyway" >&2
-        exit 1
-    end
-    set rewind 1
-end
 
-if test $rewind -eq 1
-    set -l removed (git rev-list --reverse "$commit..$rref")
-    echo "Rewinding $remote/$branch to $rev, removing "(count $removed)" commit(s):" >&2
-    git log --oneline --no-decorate --reverse "$commit..$rref" >&2
-else
-    set -l commits (git rev-list --reverse $range)
-    echo "Pushing "(count $commits)" commit(s) to $remote/$branch:" >&2
-    git log --oneline --no-decorate --reverse $range >&2
-end
+def show_log_to_stderr(args: list[str]) -> None:
+    """Write git log output to stderr, matching the shell redirection."""
+    result = subprocess.run(
+        ["git", "log", *args],
+        stdout=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="surrogateescape",
+        check=False,
+    )
+    sys.stderr.write(result.stdout)
+    sys.stderr.flush()
 
-set -l push_args $remote "$commit:refs/heads/$branch"
-if test -n "$rsha"
-    # refuse if the remote branch moved since our last fetch
-    set -a push_args "--force-with-lease=refs/heads/$branch:$rsha"
-end
 
-if set -q _flag_dry_run
-    echo "git push $push_args"
-    exit 0
-end
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    dry_run = False
+    force = False
+    show_help = False
+    positionals: list[str] = []
+    end_options = False
+    for arg in args:
+        if end_options:
+            positionals.append(arg)
+        elif arg == "--":
+            end_options = True
+        elif arg in ("-h", "--help"):
+            show_help = True
+        elif arg in ("-n", "--dry-run"):
+            dry_run = True
+        elif arg in ("-f", "--force"):
+            force = True
+        elif arg.startswith("--"):
+            print(f"{NAME}: unknown option: {arg}", file=sys.stderr)
+            return 1
+        elif arg.startswith("-") and len(arg) > 1:
+            for char in arg[1:]:
+                if char == "n":
+                    dry_run = True
+                elif char == "f":
+                    force = True
+                elif char == "h":
+                    show_help = True
+                else:
+                    print(f"{NAME}: unknown option: -{char}", file=sys.stderr)
+                    return 1
+        else:
+            positionals.append(arg)
 
-git push $push_args
+    if show_help:
+        print(USAGE)
+        return 0
+    if len(positionals) < 1 or len(positionals) > 3:
+        print(f"usage: {NAME} <rev> [remote] [branch]", file=sys.stderr)
+        return 1
+
+    rev = positionals[0]
+    upstream = git_stdout(
+        ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]
+    )
+    upstream_remote = ""
+    upstream_branch = ""
+    if upstream:
+        if "/" in upstream:
+            upstream_remote, upstream_branch = upstream.split("/", 1)
+        else:
+            upstream_remote = upstream
+            upstream_branch = upstream
+
+    remote = "origin"
+    if len(positionals) >= 2:
+        remote = positionals[1]
+    elif upstream_remote:
+        remote = upstream_remote
+
+    commit = git_stdout(["rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"])
+    if not commit:
+        print(f"{NAME}: '{rev}' does not resolve to a commit", file=sys.stderr)
+        return 1
+
+    if len(positionals) >= 3:
+        branch = positionals[2]
+    elif upstream_branch:
+        branch = upstream_branch
+    else:
+        branch = git_stdout(["symbolic-ref", "--quiet", "--short", "HEAD"])
+    if not branch:
+        print(
+            f"{NAME}: cannot determine a branch name; pass it as the third argument",
+            file=sys.stderr,
+        )
+        return 1
+
+    rref = f"refs/remotes/{remote}/{branch}"
+    rsha = git_stdout(["rev-parse", "--verify", "--quiet", rref])
+    rewind = False
+    revision_range = ""
+    if not rsha:
+        revision_range = commit
+    elif rsha == commit:
+        print(f"{NAME}: {remote}/{branch} is already at {rev}", file=sys.stderr)
+        return 0
+    elif subprocess.run(
+        ["git", "merge-base", "--is-ancestor", rsha, commit],
+        check=False,
+    ).returncode == 0:
+        revision_range = f"{rref}..{commit}"
+    else:
+        if not force:
+            print(
+                f"{NAME}: {remote}/{branch} has commits that {rev} does not contain",
+                file=sys.stderr,
+            )
+            print(
+                f"{NAME}: pushing {rev} would rewind that branch; "
+                "re-run with --force to do it anyway",
+                file=sys.stderr,
+            )
+            return 1
+        rewind = True
+
+    if rewind:
+        removed = git_capture(
+            ["rev-list", "--reverse", f"{commit}..{rref}"]
+        ).stdout.splitlines()
+        print(
+            f"Rewinding {remote}/{branch} to {rev}, removing {len(removed)} commit(s):",
+            file=sys.stderr,
+        )
+        show_log_to_stderr(
+            ["--oneline", "--no-decorate", "--reverse", f"{commit}..{rref}"]
+        )
+    else:
+        commits = git_capture(["rev-list", "--reverse", revision_range]).stdout.splitlines()
+        print(
+            f"Pushing {len(commits)} commit(s) to {remote}/{branch}:",
+            file=sys.stderr,
+        )
+        show_log_to_stderr(
+            ["--oneline", "--no-decorate", "--reverse", revision_range]
+        )
+
+    push_args = [remote, f"{commit}:refs/heads/{branch}"]
+    if rsha:
+        push_args.append(f"--force-with-lease=refs/heads/{branch}:{rsha}")
+
+    if dry_run:
+        print(f"git push {' '.join(push_args)}")
+        return 0
+
+    return subprocess.run(["git", "push", *push_args], check=False).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

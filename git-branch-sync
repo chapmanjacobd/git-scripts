@@ -1,22 +1,19 @@
-#!/usr/bin/env bash
-# Show each local branch's relationship to its configured upstream.
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
 
-set -euo pipefail
+"""Show each local branch's relationship to its configured upstream."""
 
-die() {
-    printf 'git branch-sync: %s\n' "$*" >&2
-    exit 1
-}
+from __future__ import annotations
 
-fetch=0
-while (($# > 0)); do
-    case $1 in
-        --fetch)
-            fetch=1
-            ;;
-        -h|--help)
-            cat <<'EOF'
-Usage: git branch-sync [--fetch]
+import subprocess
+import sys
+
+from git_cmd import git_capture
+from git_io import configure_stdio
+
+configure_stdio()
+
+USAGE = """Usage: git branch-sync [--fetch]
 
 Show each local branch's relationship to its configured upstream.
 
@@ -27,58 +24,88 @@ Show each local branch's relationship to its configured upstream.
   !   configured upstream is unavailable
 
 By default, use the currently available remote-tracking refs. --fetch refreshes
-all remotes before reporting.
-EOF
-            exit 0
-            ;;
-        *)
-            die "unknown option: $1"
-            ;;
-    esac
-    shift
-done
+all remotes before reporting."""
 
-git rev-parse --git-dir >/dev/null 2>&1 ||
-    die 'run this inside a Git repository'
 
-if ((fetch)); then
-    git fetch --all --prune
-fi
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    fetch = False
+    for arg in args:
+        if arg == "--fetch":
+            fetch = True
+        elif arg in ("-h", "--help"):
+            print(USAGE)
+            return 0
+        else:
+            print(f"git branch-sync: unknown option: {arg}", file=sys.stderr)
+            return 1
 
-printf '%-40s %-12s %s\n' BRANCH STATUS UPSTREAM
+    if subprocess.run(
+        ["git", "rev-parse", "--git-dir"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    ).returncode != 0:
+        print("git branch-sync: run this inside a Git repository", file=sys.stderr)
+        return 1
 
-while IFS=$'\t' read -r branch upstream; do
-    [[ -n "$branch" ]] || continue
+    if fetch:
+        status = subprocess.run(
+            ["git", "fetch", "--all", "--prune"],
+            check=False,
+        ).returncode
+        if status != 0:
+            return status
 
-    if [[ -z "$upstream" ]]; then
-        status='?'
-        upstream_display='(none)'
-    elif ! git rev-parse --verify --quiet "$upstream^{commit}" >/dev/null; then
-        status='!'
-        upstream_display="$upstream (unavailable)"
-    else
-        counts=$(git rev-list --left-right --count "$upstream...$branch")
-        read -r behind ahead <<<"$counts"
-        arrows=''
-        if ((ahead > 0)); then
-            arrows+="↑$ahead "
-        fi
-        if ((behind > 0)); then
-            arrows+="↓$behind"
-        fi
-        status="${arrows:-=}"
-        simple_upstream="${upstream#*/}"
-        if [[ "$simple_upstream" == "$branch" ]]; then
-            upstream_display=''
-        else
-            upstream_display="$upstream"
-        fi
-    fi
+    print(f"{'BRANCH':<40} {'STATUS':<12} UPSTREAM")
+    refs = git_capture(
+        [
+            "for-each-ref",
+            "--sort=refname",
+            "--format=%(refname:short)%09%(upstream:short)",
+            "refs/heads",
+        ]
+    ).stdout.splitlines()
+    for line in refs:
+        if not line:
+            continue
+        branch, separator, upstream = line.partition("\t")
+        if not separator:
+            upstream = ""
+        if not branch:
+            continue
 
-    printf '%-40s %-12s %s\n' "$branch" "$status" "$upstream_display"
-done < <(
-    git for-each-ref \
-        --sort=refname \
-        --format='%(refname:short)%09%(upstream:short)' \
-        refs/heads
-)
+        if not upstream:
+            status_text = "?"
+            upstream_display = "(none)"
+        elif subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", f"{upstream}^{{commit}}"],
+            stdout=subprocess.DEVNULL,
+            check=False,
+        ).returncode != 0:
+            status_text = "!"
+            upstream_display = f"{upstream} (unavailable)"
+        else:
+            counts = git_capture(
+                ["rev-list", "--left-right", "--count", f"{upstream}...{branch}"]
+            ).stdout.split()
+            behind = int(counts[0]) if len(counts) > 0 else 0
+            ahead = int(counts[1]) if len(counts) > 1 else 0
+            arrows = ""
+            if ahead > 0:
+                arrows += f"↑{ahead} "
+            if behind > 0:
+                arrows += f"↓{behind}"
+            status_text = arrows or "="
+            simple_upstream = (
+                upstream.split("/", 1)[1] if "/" in upstream else upstream
+            )
+            upstream_display = "" if simple_upstream == branch else upstream
+
+        print(f"{branch:<40} {status_text:<12} {upstream_display}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

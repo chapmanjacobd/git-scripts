@@ -1,51 +1,99 @@
-#!/usr/bin/env bash
-# Show commits that are on <target> but not on HEAD, oldest first, ignoring
-# commits whose patch is already on HEAD.
-#
-# Usage: git log-incoming [<target>] [git log options]
-#
-# <target> defaults to HEAD's upstream, then the origin default branch.
-# Extra arguments are passed to git log.
-set -euo pipefail
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
 
-die () {
-	echo "git log-incoming: $*" >&2
-	exit 1
-}
+"""Show commits that are on <target> but not on HEAD, oldest first, ignoring
+commits whose patch is already on HEAD.
 
-default_target () {
-	local ref
-	for ref in origin/HEAD origin/main origin/master main master; do
-		git rev-parse --verify --quiet "$ref^{commit}" >/dev/null || continue
-		if [ "$ref" = origin/HEAD ]; then
-			git rev-parse --abbrev-ref --symbolic-full-name origin/HEAD
-		else
-			printf '%s\n' "$ref"
-		fi
-		return 0
-	done
-	return 1
-}
+Usage: git log-incoming [<target>] [git log options]
 
-target=''
-if [ $# -gt 0 ] && [ "${1#-}" = "$1" ]; then
-	target=$1
-	shift
-fi
+<target> defaults to HEAD's upstream, then the origin default branch.
+Extra arguments are passed to git log.
+"""
 
-branch=$(git rev-parse --abbrev-ref HEAD)
+from __future__ import annotations
 
-if [ -z "$target" ]; then
-	if git rev-parse --verify --quiet '@{u}^{commit}' >/dev/null; then
-		target=$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}')
-	else
-		target=$(default_target) ||
-			die "no upstream for $branch and no default branch to compare against"
-		printf 'note: no upstream for %s, comparing against %s\n' "$branch" "$target" >&2
-	fi
-else
-	git rev-parse --verify --quiet "$target^{commit}" >/dev/null ||
-		die "cannot resolve '$target' to a commit"
-fi
+import subprocess
+import sys
 
-git -P log --reverse --oneline --cherry-pick --left-only "$target...HEAD" "$@"
+from git_cmd import git_capture, git_stdout
+
+
+def default_target() -> str | None:
+    """Return the first available default branch candidate."""
+    for ref in ("origin/HEAD", "origin/main", "origin/master", "main", "master"):
+        if subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+            stdout=subprocess.DEVNULL,
+            check=False,
+        ).returncode != 0:
+            continue
+        if ref == "origin/HEAD":
+            result = git_capture(
+                ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "origin/HEAD"]
+            )
+            return result.stdout.rstrip("\n")
+        return ref
+    return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    target = ""
+    if args and not args[0].startswith("-"):
+        target = args[0]
+        args = args[1:]
+
+    branch = git_stdout(["rev-parse", "--abbrev-ref", "HEAD"])
+    if not target:
+        if subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", "@{u}^{commit}"],
+            stdout=subprocess.DEVNULL,
+            check=False,
+        ).returncode == 0:
+            target = git_capture(
+                ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]
+            ).stdout.rstrip("\n")
+        else:
+            resolved = default_target()
+            if not resolved:
+                print(
+                    f"git log-incoming: no upstream for {branch} and no default "
+                    "branch to compare against",
+                    file=sys.stderr,
+                )
+                return 1
+            target = resolved
+            print(
+                f"note: no upstream for {branch}, comparing against {target}",
+                file=sys.stderr,
+            )
+    elif subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", f"{target}^{{commit}}"],
+        stdout=subprocess.DEVNULL,
+        check=False,
+    ).returncode != 0:
+        print(
+            f"git log-incoming: cannot resolve '{target}' to a commit",
+            file=sys.stderr,
+        )
+        return 1
+
+    return subprocess.run(
+        [
+            "git",
+            "-P",
+            "log",
+            "--reverse",
+            "--oneline",
+            "--cherry-pick",
+            "--left-only",
+            f"{target}...HEAD",
+            *args,
+        ],
+        check=False,
+    ).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

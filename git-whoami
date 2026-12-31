@@ -1,4 +1,20 @@
-#!/usr/bin/env bash
-# Print the configured commit identity.
-git config user.name
-git config user.email
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Print the configured commit identity."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    _ = argv
+    subprocess.run(["git", "config", "user.name"], check=False)
+    return subprocess.run(["git", "config", "user.email"], check=False).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

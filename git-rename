@@ -1,20 +1,36 @@
-#!/usr/bin/env fish
-# Rename the current branch using the repository's branch-name convention.
-if test (count $argv) -eq 0
-    printf '%s\n' 'usage: git rename <name> [words...]' >&2
-    return 2
-end
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
 
-# Preserve the original git branch -M old new form.
-if test (count $argv) -eq 2; and command git show-ref --verify --quiet "refs/heads/$argv[1]"
-    command git branch -M $argv
-    return $status
-end
+"""Rename the current branch using the repository's branch-name convention."""
 
-# The first space becomes / and later spaces become -, matching
-# git wt create: "feature foo bar" -> "feature/foo-bar".
-set -l words (string join ' ' -- $argv)
-set -l name (string replace -r ' ' '/' -- "$words")
-set name (string replace --all ' ' '-' -- "$name")
+from __future__ import annotations
 
-command git branch -M $name
+import subprocess
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    if not args:
+        print("usage: git rename <name> [words...]", file=sys.stderr)
+        return 2
+    if len(args) == 2:
+        exists = subprocess.run(
+            ["git", "show-ref", "--verify", "--quiet", f"refs/heads/{args[0]}"],
+            check=False,
+        )
+        if exists.returncode == 0:
+            return subprocess.run(
+                ["git", "branch", "-M", *args],
+                check=False,
+            ).returncode
+    words = " ".join(args)
+    # The first space becomes / and later spaces become -, matching
+    # git wt create: "feature foo bar" -> "feature/foo-bar".
+    name = words.replace(" ", "/", 1).replace(" ", "-")
+    return subprocess.run(["git", "branch", "-M", name], check=False).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

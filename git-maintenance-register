@@ -1,7 +1,23 @@
-#!/usr/bin/env fish
-# Register the repository for scheduled Git maintenance.
-if test (count $argv) -gt 0
-    git -C $argv[1] maintenance register
-else
-    git maintenance register
-end
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Register the repository for scheduled Git maintenance."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    prefix = ["git", "-C", args[0]] if args else ["git"]
+    return subprocess.run(
+        [*prefix, "maintenance", "register"],
+        check=False,
+    ).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

@@ -1,7 +1,28 @@
-#!/usr/bin/env fish
-# List commit subjects since the latest tag, oldest first.
-set range $argv[1]
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
 
-test -n "$range"; or set range (git describe --abbrev=0)".."
+"""List commit subjects since the latest tag, oldest first."""
 
-git --no-pager log --reverse --format="* %s" $range
+from __future__ import annotations
+
+import subprocess
+import sys
+
+from git_cmd import git_capture
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    command = ["git", "--no-pager", "log", "--reverse", "--format=* %s"]
+    if args and args[0]:
+        command.append(args[0])
+    else:
+        described = git_capture(["describe", "--abbrev=0"])
+        if described.returncode == 0:
+            command.append(f"{described.stdout.rstrip()}..")
+    return subprocess.run(command, check=False).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

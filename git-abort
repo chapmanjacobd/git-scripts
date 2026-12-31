@@ -1,58 +1,72 @@
-#!/usr/bin/env fish
-# Abort whichever Git operation (rebase, am, revert, cherry-pick, or merge) is in progress.
-# Abort whichever operation is in progress. The state markers under the git
-# directory identify the operation, so we run one abort command instead of
-# trying every one in turn.
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
 
-set -l git_dir (git rev-parse --absolute-git-dir 2>/dev/null)
-or begin
-    echo >&2 'git abort: not inside a git repository'
+"""Abort whichever Git operation (rebase, am, revert, cherry-pick, or merge) is in progress."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+from git_cmd import git_capture
+
+
+def run_git(args: list[str]) -> int:
+    """Run git with inherited stdio and return its status."""
+    return subprocess.run(["git", *args], check=False).returncode
+
+
+def read_first_line(path: Path) -> str:
+    """Return the first line of *path*, or an empty string when unreadable."""
+    try:
+        with path.open(encoding="utf-8", errors="surrogateescape") as handle:
+            return handle.readline().rstrip("\n")
+    except OSError:
+        return ""
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    _ = argv
+    result = git_capture(["rev-parse", "--absolute-git-dir"])
+    git_dir = result.stdout.rstrip("\n") if result.returncode == 0 else ""
+    if not git_dir:
+        print("git abort: not inside a git repository", file=sys.stderr)
+        return 1
+    root = Path(git_dir)
+
+    # The merge backend (including interactive rebases) uses rebase-merge.
+    if (root / "rebase-merge").is_dir():
+        return run_git(["rebase", "--abort"])
+
+    # The apply backend uses rebase-apply. `git am` uses the same directory but
+    # marks it with an `applying` file, while a rebase leaves `rebasing` behind.
+    if (root / "rebase-apply").is_dir():
+        if (root / "rebase-apply" / "applying").exists():
+            return run_git(["am", "--abort"])
+        return run_git(["rebase", "--abort"])
+
+    # A single revert or cherry-pick only writes its head marker; a sequence
+    # also writes sequencer/.
+    if (root / "REVERT_HEAD").exists():
+        return run_git(["revert", "--abort"])
+    if (root / "CHERRY_PICK_HEAD").exists():
+        return run_git(["cherry-pick", "--abort"])
+    if (root / "sequencer").is_dir():
+        first_line = read_first_line(root / "sequencer" / "todo")
+        if first_line.startswith("revert "):
+            return run_git(["revert", "--abort"])
+        return run_git(["cherry-pick", "--abort"])
+    if (root / "MERGE_HEAD").exists():
+        return run_git(["merge", "--abort"])
+
+    print(
+        "git abort: no rebase, am, revert, cherry-pick, or merge in progress",
+        file=sys.stderr,
+    )
     return 1
-end
 
-# The merge backend (including interactive rebases) uses rebase-merge.
-if test -d $git_dir/rebase-merge
-    git rebase --abort
-    return $status
-end
 
-# The apply backend uses rebase-apply. `git am` uses the same directory but
-# marks it with an `applying` file, while a rebase leaves `rebasing` behind.
-if test -d $git_dir/rebase-apply
-    if test -e $git_dir/rebase-apply/applying
-        git am --abort
-    else
-        git rebase --abort
-    end
-    return $status
-end
-
-# A single revert or cherry-pick only writes its head marker; a sequence also
-# writes sequencer/.
-if test -e $git_dir/REVERT_HEAD
-    git revert --abort
-    return $status
-end
-
-if test -e $git_dir/CHERRY_PICK_HEAD
-    git cherry-pick --abort
-    return $status
-end
-
-if test -d $git_dir/sequencer
-    set -l first_line (head -n 1 -- $git_dir/sequencer/todo 2>/dev/null)
-    if string match -q 'revert *' -- $first_line
-        git revert --abort
-    else
-        git cherry-pick --abort
-    end
-    return $status
-end
-
-if test -e $git_dir/MERGE_HEAD
-    git merge --abort
-    return $status
-end
-
-echo >&2 'git abort: no rebase, am, revert, cherry-pick, or merge in progress'
-return 1
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

@@ -1,3 +1,20 @@
-#!/usr/bin/env fish
-# Print untracked paths in the working tree.
-exec git-files --class='??' --status $argv
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Print untracked paths in the working tree."""
+
+from __future__ import annotations
+
+import sys
+
+from git_cmd import run_sibling
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    return run_sibling("git-files", ["--class=??", "--status", *args])
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

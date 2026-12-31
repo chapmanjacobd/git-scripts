@@ -1,3 +1,19 @@
-#!/usr/bin/env fish
-# Print the ignore rule that matches each path.
-exec git check-ignore -v $argv
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Print the ignore rule that matches each path."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    return subprocess.run(["git", "check-ignore", "-v", *args], check=False).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

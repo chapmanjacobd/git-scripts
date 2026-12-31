@@ -1,10 +1,34 @@
-#!/usr/bin/env bash
-# Print the remote's default branch, falling back to main.
-set -euo pipefail
-branch=$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null || true)
-if [[ -z $branch ]]; then
-    git remote set-head origin --auto >/dev/null 2>&1 || true
-    branch=$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null || true)
-fi
-branch=${branch#refs/remotes/origin/}
-echo "${branch:-main}"
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Print the remote's default branch, falling back to main."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+from git_cmd import git_capture
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    _ = argv
+    result = git_capture(["symbolic-ref", "refs/remotes/origin/HEAD"])
+    branch = result.stdout.rstrip("\n") if result.returncode == 0 else ""
+    if not branch:
+        subprocess.run(
+            ["git", "remote", "set-head", "origin", "--auto"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        result = git_capture(["symbolic-ref", "refs/remotes/origin/HEAD"])
+        branch = result.stdout.rstrip("\n") if result.returncode == 0 else ""
+    branch = branch.removeprefix("refs/remotes/origin/")
+    print(branch or "main")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

@@ -1,6 +1,29 @@
-#!/usr/bin/env bash
-# Track only a .gitignore in a directory, so its contents stay untracked.
-set -euo pipefail
-dir=${1:-.}
-printf '*\n!.gitignore\n' > "$dir/.gitignore"
-exec git add "$dir"
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Track only a .gitignore in a directory, so its contents stay untracked."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    directory = args[0] if args and args[0] else "."
+    try:
+        (Path(directory) / ".gitignore").write_text(
+            "*\n!.gitignore\n",
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        print(f"git-keep: {exc}", file=sys.stderr)
+        return 1
+    return subprocess.run(["git", "add", directory], check=False).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

@@ -1,3 +1,19 @@
-#!/usr/bin/env fish
-# Show repository object counts and disk usage.
-git count-objects -H
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Show repository object counts and disk usage."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    _ = argv
+    return subprocess.run(["git", "count-objects", "-H"], check=False).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

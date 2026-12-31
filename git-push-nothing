@@ -1,6 +1,28 @@
-#!/usr/bin/env fish
-# Configure origin as a disabled remote that cannot push or fetch.
-git remote add origin DISABLED
-git remote set-url --push origin DISABLED
-git config --local remote.origin.skipFetchAll true
-git config --local push.default nothing
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Configure origin as a disabled remote that cannot push or fetch."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    _ = argv
+    subprocess.run(["git", "remote", "add", "origin", "DISABLED"], check=False)
+    subprocess.run(["git", "remote", "set-url", "--push", "origin", "DISABLED"], check=False)
+    subprocess.run(
+        ["git", "config", "--local", "remote.origin.skipFetchAll", "true"],
+        check=False,
+    )
+    return subprocess.run(
+        ["git", "config", "--local", "push.default", "nothing"],
+        check=False,
+    ).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

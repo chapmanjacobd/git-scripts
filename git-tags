@@ -1,18 +1,38 @@
-#!/usr/bin/env bash
-# List tags that contain the current commit, or delete tags locally and on origin.
-set -euo pipefail
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
 
-if [[ ${1:-} == -d || ${1:-} == --delete ]]; then
-    shift
-    if (( $# == 0 )); then
-        echo 'usage: git tags --delete <tag>...' >&2
-        exit 2
-    fi
-    git tag --delete "$@"
-    for tag in "$@"; do
-        git push origin ":refs/tags/$tag"
-    done
-    exit 0
-fi
+"""List tags that contain the current commit, or delete tags locally and on origin."""
 
-exec git tag --sort=creatordate --contains "$@"
+from __future__ import annotations
+
+import subprocess
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    if args and args[0] in ("-d", "--delete"):
+        tags = args[1:]
+        if not tags:
+            print("usage: git tags --delete <tag>...", file=sys.stderr)
+            return 2
+        status = subprocess.run(["git", "tag", "--delete", *tags], check=False).returncode
+        if status != 0:
+            return status
+        for tag in tags:
+            status = subprocess.run(
+                ["git", "push", "origin", f":refs/tags/{tag}"],
+                check=False,
+            ).returncode
+            if status != 0:
+                return status
+        return 0
+    return subprocess.run(
+        ["git", "tag", "--sort=creatordate", "--contains", *args],
+        check=False,
+    ).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

@@ -1,49 +1,79 @@
-#!/usr/bin/env bash
-# Print the origin default branch's commit SHA.
-set -euo pipefail
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
 
-default_branch() {
-    local ref candidate init
-    ref=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) || true
-    if [[ -n $ref ]]; then
-        echo "${ref#origin/}"
-        return 0
-    fi
+"""Print the origin default branch's commit SHA."""
 
-    for candidate in main master; do
-        if git show-ref --verify --quiet "refs/remotes/origin/$candidate"; then
-            echo "$candidate"
-            return 0
-        fi
-    done
+from __future__ import annotations
 
-    for candidate in main master; do
-        if git show-ref --verify --quiet "refs/heads/$candidate"; then
-            echo "$candidate"
-            return 0
-        fi
-    done
+import subprocess
+import sys
 
-    init=$(git config --get init.defaultBranch 2>/dev/null) || true
-    if [[ -n $init ]] && git show-ref --verify --quiet "refs/heads/$init"; then
-        echo "$init"
-        return 0
-    fi
+from git_cmd import git_capture, git_stdout
 
-    git symbolic-ref --quiet --short HEAD 2>/dev/null || return 1
-}
 
-branch=$(default_branch) || branch=''
-if [[ -z $branch ]]; then
-    echo "git origin-head: could not determine the default branch" >&2
-    exit 1
-fi
+def ref_exists(ref: str) -> bool:
+    """Return whether *ref* exists."""
+    return (
+        subprocess.run(
+            ["git", "show-ref", "--verify", "--quiet", ref],
+            check=False,
+        ).returncode
+        == 0
+    )
 
-if git show-ref --verify --quiet "refs/remotes/origin/$branch"; then
-    git rev-parse --verify "refs/remotes/origin/$branch"
-elif git show-ref --verify --quiet "refs/heads/$branch"; then
-    git rev-parse --verify "refs/heads/$branch"
-else
-    echo "git origin-head: default branch '$branch' has no origin or local ref" >&2
-    exit 1
-fi
+
+def default_branch() -> str:
+    """Return the best guess for the default branch name."""
+    result = git_capture(
+        ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]
+    )
+    ref = result.stdout.rstrip("\n") if result.returncode == 0 else ""
+    if ref:
+        return ref.removeprefix("origin/")
+
+    for candidate in ("main", "master"):
+        if ref_exists(f"refs/remotes/origin/{candidate}"):
+            return candidate
+
+    for candidate in ("main", "master"):
+        if ref_exists(f"refs/heads/{candidate}"):
+            return candidate
+
+    init = git_stdout(["config", "--get", "init.defaultBranch"])
+    if init and ref_exists(f"refs/heads/{init}"):
+        return init
+
+    result = git_capture(["symbolic-ref", "--quiet", "--short", "HEAD"])
+    return result.stdout.rstrip("\n") if result.returncode == 0 else ""
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    _ = argv
+    branch = default_branch()
+    if not branch:
+        print(
+            "git origin-head: could not determine the default branch",
+            file=sys.stderr,
+        )
+        return 1
+
+    if ref_exists(f"refs/remotes/origin/{branch}"):
+        return subprocess.run(
+            ["git", "rev-parse", "--verify", f"refs/remotes/origin/{branch}"],
+            check=False,
+        ).returncode
+    if ref_exists(f"refs/heads/{branch}"):
+        return subprocess.run(
+            ["git", "rev-parse", "--verify", f"refs/heads/{branch}"],
+            check=False,
+        ).returncode
+    print(
+        f"git origin-head: default branch '{branch}' has no origin or local ref",
+        file=sys.stderr,
+    )
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

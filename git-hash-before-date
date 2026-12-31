@@ -1,4 +1,37 @@
-#!/usr/bin/env fish
-# Print the last commit before a date.
-# git diff (git hash-before-date Oct 10)
-git rev-list --max-count=1 --before=(date -d "$argv" +"%Y-%m-%d") HEAD
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Print the last commit before a date."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    date_arg = " ".join(args)
+    parsed = subprocess.run(
+        ["date", "-d", date_arg, "+%Y-%m-%d"],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if parsed.returncode != 0:
+        return parsed.returncode
+    return subprocess.run(
+        [
+            "git",
+            "rev-list",
+            "--max-count=1",
+            f"--before={parsed.stdout.strip()}",
+            "HEAD",
+        ],
+        check=False,
+    ).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

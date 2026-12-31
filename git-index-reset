@@ -1,45 +1,83 @@
-#!/usr/bin/env fish
-# Rebuild the index from HEAD and mark modified files skip-worktree.
-set -l index (git rev-parse --git-path index)
-set -l backup "$index.old"
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
 
-if test -e $index
-    if not cp $index $backup
-        echo "git index-reset: could not back up $index" >&2
+"""Rebuild the index from HEAD and mark modified files skip-worktree."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from git_cmd import git_capture, git_stdout
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    _ = argv
+    index = git_stdout(["rev-parse", "--git-path", "index"])
+    backup = f"{index}.old"
+
+    if os.path.exists(index):
+        try:
+            shutil.copyfile(index, backup)
+        except OSError:
+            print(f"git index-reset: could not back up {index}", file=sys.stderr)
+            return 1
+        print(
+            f"git index-reset: rebuilding {index}; backup is {backup}",
+            file=sys.stderr,
+        )
+        trash = shutil.which("trash")
+        if trash is not None:
+            remove_status = subprocess.run([trash, index], check=False).returncode
+        else:
+            try:
+                os.unlink(index)
+                remove_status = 0
+            except OSError:
+                remove_status = 1
+        if remove_status != 0:
+            try:
+                shutil.move(backup, index)
+            except OSError:
+                pass
+            print(
+                "git index-reset: could not remove the old index; "
+                "restored the previous index",
+                file=sys.stderr,
+            )
+            return 1
+
+    if subprocess.run(["git", "reset"], check=False).returncode != 0:
+        if os.path.exists(backup):
+            try:
+                shutil.move(backup, index)
+            except OSError:
+                pass
+            print(
+                "git index-reset: reset failed; restored the previous index",
+                file=sys.stderr,
+            )
         return 1
-    end
-    echo "git index-reset: rebuilding $index; backup is $backup" >&2
-    if command -q trash
-        trash $index
-    else
-        command rm -f $index
-    end
-    set -l remove_status $status
-    if test $remove_status -ne 0
-        mv -f $backup $index
-        echo "git index-reset: could not remove the old index; restored the previous index" >&2
-        return 1
-    end
-end
+    if os.path.exists(backup):
+        os.unlink(backup)
 
-if not git reset
-    if test -e $backup
-        mv -f $backup $index
-        echo "git index-reset: reset failed; restored the previous index" >&2
-    end
-    return 1
-end
-rm -f $backup
+    status = git_capture(["status", "-z"]).stdout
+    files = []
+    for entry in status.split("\0"):
+        if entry[:2] == " M":
+            files.append(entry[3:])
 
-set files
-git status -z \
-    | string split0 \
-    | while read -l s
-    if test (string sub -s 1 -l 2 $s) = " M"
-        set -a files (string sub -s 4 $s)
-    end
-end
+    if files:
+        return subprocess.run(
+            ["git", "update-index", "--skip-worktree", "--", *files],
+            check=False,
+        ).returncode
+    return 0
 
-if test (count $files) -gt 0
-    git update-index --skip-worktree -- $files
-end
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

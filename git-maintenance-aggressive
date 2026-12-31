@@ -1,7 +1,30 @@
-#!/usr/bin/env fish
-# Run Git maintenance gc, commit-graph, and incremental-repack tasks.
-if test (count $argv) -gt 0
-    git -C $argv[1] maintenance run --task=gc --task=commit-graph --task=incremental-repack
-else
-    git maintenance run --task=gc --task=commit-graph --task=incremental-repack
-end
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Run Git maintenance gc, commit-graph, and incremental-repack tasks."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    prefix = ["git", "-C", args[0]] if args else ["git"]
+    return subprocess.run(
+        [
+            *prefix,
+            "maintenance",
+            "run",
+            "--task=gc",
+            "--task=commit-graph",
+            "--task=incremental-repack",
+        ],
+        check=False,
+    ).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

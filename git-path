@@ -1,27 +1,40 @@
-#!/usr/bin/env fish
-# Print paths relative to the repository root.
-set root (git rev-parse --show-toplevel 2>/dev/null) || begin
-    echo "Not inside a git repository" >&2
-    return 1
-end
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
 
-if test (count $argv) -eq 0
-    echo $root
-    return
-end
+"""Print paths relative to the repository root."""
 
-for arg in $argv
-    set p $arg
+from __future__ import annotations
 
-    # If it doesn't exist, treat "/foo" as repo-root relative
-    if not test -e $p
-        if string match -q "/*" -- $p
-            set p "$root/"(string trim -l -c / $p)
-        end
-    end
+import os
+import re
+import sys
 
-    set abs (path resolve $p)
+from git_cmd import git_capture
 
-    # Strip repo root prefix
-    echo (string replace -r "^$root/?" "" -- $abs)
-end
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    result = git_capture(["rev-parse", "--show-toplevel"])
+    root = result.stdout.rstrip("\n") if result.returncode == 0 else ""
+    if not root:
+        print("Not inside a git repository", file=sys.stderr)
+        return 1
+
+    if not args:
+        print(root)
+        return 0
+
+    for arg in args:
+        path = arg
+        # If it doesn't exist, treat "/foo" as repo-root relative.
+        if not os.path.exists(path) and path.startswith("/"):
+            path = f"{root}/{path.lstrip('/')}"
+        absolute = os.path.realpath(path)
+        relative = re.sub(rf"^{re.escape(root)}/?", "", absolute, count=1)
+        print(relative)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

@@ -1,12 +1,56 @@
-#!/usr/bin/env fish
-# Pick a commit with fzf, skipping fixup, squash, and amend commits.
-set -l prompt_text "select commit > "
-if test (count $argv) -gt 0
-    set prompt_text $argv[1]
-end
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
 
-git log --oneline --decorate --color=always --invert-grep --grep='^fixup! ' --grep='^squash! ' --grep='^amend! ' |
-    fzf --ansi --no-sort --reverse --tiebreak=index \
-        --prompt="$prompt_text" \
-        --preview 'git show --color=always (echo {} | cut -d" " -f1)' |
-    awk '{print $1}'
+"""Pick a commit with fzf, skipping fixup, squash, and amend commits."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+from git_cmd import git_capture
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    prompt_text = args[0] if args else "select commit > "
+    log = git_capture(
+        [
+            "log",
+            "--oneline",
+            "--decorate",
+            "--color=always",
+            "--invert-grep",
+            "--grep=^fixup! ",
+            "--grep=^squash! ",
+            "--grep=^amend! ",
+        ]
+    )
+    selected = subprocess.run(
+        [
+            "fzf",
+            "--ansi",
+            "--no-sort",
+            "--reverse",
+            "--tiebreak=index",
+            f"--prompt={prompt_text}",
+            "--preview",
+            'git show --color=always (echo {} | cut -d" " -f1)',
+        ],
+        input=log.stdout,
+        text=True,
+        encoding="utf-8",
+        errors="surrogateescape",
+        stdout=subprocess.PIPE,
+        check=False,
+    )
+    for line in selected.stdout.splitlines():
+        parts = line.split()
+        if parts:
+            print(parts[0])
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

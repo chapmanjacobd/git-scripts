@@ -1,3 +1,30 @@
-#!/usr/bin/env fish
-# Stage the current diff while ignoring whitespace-only changes.
-git diff --ignore-all-space | git apply --cached
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Stage the current diff while ignoring whitespace-only changes."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    _ = argv
+    diff = subprocess.run(
+        ["git", "diff", "--ignore-all-space"],
+        stdout=subprocess.PIPE,
+        check=False,
+    )
+    if diff.returncode != 0:
+        return diff.returncode
+    return subprocess.run(
+        ["git", "apply", "--cached"],
+        input=diff.stdout,
+        check=False,
+    ).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

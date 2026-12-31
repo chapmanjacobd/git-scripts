@@ -1,11 +1,36 @@
-#!/usr/bin/env fish
-# Show each commit's diff against its parents.
-for line in (git log --format="%H %P")
-    set parts (string split ' ' $line)
-    set commit $parts[1]
-    set parents $parts[2..-1]
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
 
-    for parent in $parents
-        git diff $commit $parent
-    end
-end
+"""Show each commit's diff against its parents."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+from git_cmd import git_capture
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    _ = argv
+    log = git_capture(["log", "--format=%H %P"])
+    if log.returncode != 0:
+        sys.stderr.write(log.stderr)
+        return log.returncode
+    status = 0
+    for line in log.stdout.splitlines():
+        parts = line.split()
+        if not parts:
+            continue
+        commit = parts[0]
+        for parent in parts[1:]:
+            status = subprocess.run(
+                ["git", "diff", commit, parent],
+                check=False,
+            ).returncode
+    return status
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

@@ -1,5 +1,24 @@
-#!/usr/bin/env fish
-# Remove origin and allow pushes into the current repository.
-git remote -v
-git remote remove origin
-git config receive.denyCurrentBranch updateInstead
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Remove origin and allow pushes into the current repository."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    _ = argv
+    subprocess.run(["git", "remote", "-v"], check=False)
+    subprocess.run(["git", "remote", "remove", "origin"], check=False)
+    return subprocess.run(
+        ["git", "config", "receive.denyCurrentBranch", "updateInstead"],
+        check=False,
+    ).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
