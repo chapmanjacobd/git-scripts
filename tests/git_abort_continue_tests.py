@@ -68,6 +68,19 @@ def make_revert_conflict(repo) -> str:
     return head
 
 
+def make_cherry_pick_sequence_conflict(repo) -> None:
+    """Start a conflicting multi-commit cherry-pick."""
+    repo.commit_file("f.txt", "base\n", "base")
+    repo.run_git("checkout", "-q", "-b", "other")
+    first = repo.commit_file("f.txt", "one\n", "one")
+    second = repo.commit_file("f.txt", "two\n", "two")
+    repo.run_git("checkout", "-q", "main")
+    repo.commit_file("f.txt", "main\n", "main change")
+
+    result = repo.run_git("cherry-pick", first, second, check=False)
+    assert result.returncode != 0
+
+
 def test_abort_merge(git_repo, run_script) -> None:
     """Aborting a conflicted merge restores the pre-merge commit."""
     repo = git_repo
@@ -196,6 +209,22 @@ def test_continue_cherry_pick(git_repo, run_script) -> None:
     assert operation_state(repo) == []
 
 
+def test_continue_cherry_pick_sequence(git_repo, run_script) -> None:
+    """Continuing a resolved cherry-pick sequence applies every commit."""
+    repo = git_repo
+    make_cherry_pick_sequence_conflict(repo)
+    resolve(repo, "one\n")
+    repo.run_git("commit", "-m", "one")
+    assert operation_state(repo) == ["sequencer"]
+
+    result = run_wrapper(run_script, repo, "git-continue")
+
+    assert result.returncode == 0, result.stderr
+    assert repo.output("log", "-2", "--format=%s").splitlines() == ["two", "one"]
+    assert repo.file("f.txt").read_text() == "two\n"
+    assert operation_state(repo) == []
+
+
 def test_continue_revert(git_repo, run_script) -> None:
     """Continuing a resolved revert creates the revert commit."""
     repo = git_repo
@@ -208,6 +237,27 @@ def test_continue_revert(git_repo, run_script) -> None:
     assert repo.output("log", "-1", "--format=%s") == 'Revert "a"'
     assert repo.file("f.txt").read_text() == "resolved\n"
     assert operation_state(repo) == []
+
+
+def test_continue_rejects_malformed_sequencer_todo(git_repo, run_script) -> None:
+    """A malformed sequencer todo fails before guessing an operation."""
+    repo = git_repo
+    repo.commit_file("f.txt", "base\n", "base")
+    head = repo.rev_parse()
+    sequencer = repo.git_path("sequencer")
+    sequencer.mkdir()
+    (sequencer / "todo").write_text(
+        "# an explanatory comment\n"
+        "pick deadbeef first\n"
+        "revert deadbeef second\n"
+    )
+
+    result = run_wrapper(run_script, repo, "git-continue")
+
+    assert result.returncode == 1
+    assert "mixes revert and cherry-pick operations" in result.stderr
+    assert repo.rev_parse() == head
+    assert operation_state(repo) == ["sequencer"]
 
 
 def test_continue_rebase_merge_backend(git_repo, run_script) -> None:

@@ -12,19 +12,47 @@ from pathlib import Path
 from git_cmd import git_capture
 
 
-
 def run_git(args: list[str]) -> int:
     """Run git with inherited stdio and return its status."""
     return subprocess.run(["git", *args], check=False).returncode
 
 
-def read_first_line(path: Path) -> str:
-    """Return the first line of *path*, or an empty string when unreadable."""
+class SequencerStateError(ValueError):
+    """The sequencer todo file does not describe a supported operation."""
+
+
+def read_sequencer_operation(path: Path) -> str:
+    """Return the operation described by a sequencer todo file."""
     try:
-        with path.open(encoding="utf-8", errors="surrogateescape") as handle:
-            return handle.readline().rstrip("\n")
-    except OSError:
-        return ""
+        lines = path.read_text(encoding="utf-8", errors="surrogateescape").splitlines()
+    except OSError as error:
+        raise SequencerStateError(f"cannot read {path.name}") from error
+
+    operations: set[str] = set()
+    for line_number, raw_line in enumerate(lines, start=1):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+
+        fields = line.split(maxsplit=1)
+        command = fields[0]
+        if command not in {"pick", "revert"}:
+            raise SequencerStateError(
+                f"unsupported sequencer command on line {line_number}: {command}"
+            )
+        if len(fields) == 1:
+            raise SequencerStateError(
+                f"missing commit in sequencer command on line {line_number}"
+            )
+        operations.add("revert" if command == "revert" else "cherry-pick")
+
+    if not operations:
+        raise SequencerStateError("sequencer todo contains no operations")
+    if len(operations) != 1:
+        raise SequencerStateError(
+            "sequencer todo mixes revert and cherry-pick operations"
+        )
+    return operations.pop()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -73,10 +101,12 @@ def main(argv: list[str] | None = None) -> int:
     if (root / "CHERRY_PICK_HEAD").exists():
         return run_git(["cherry-pick", "--continue"])
     if (root / "sequencer").is_dir():
-        first_line = read_first_line(root / "sequencer" / "todo")
-        if first_line.startswith("revert "):
-            return run_git(["revert", "--continue"])
-        return run_git(["cherry-pick", "--continue"])
+        try:
+            operation = read_sequencer_operation(root / "sequencer" / "todo")
+        except SequencerStateError as error:
+            print(f"git continue: {error}", file=sys.stderr)
+            return 1
+        return run_git([operation, "--continue"])
     if (root / "MERGE_HEAD").exists():
         return run_git(["merge", "--continue"])
 
