@@ -3,7 +3,11 @@
 
 from __future__ import annotations
 
+import shlex
+import shutil
 from pathlib import Path
+
+import pytest
 
 
 def worktree_count(repo) -> int:
@@ -77,6 +81,57 @@ def test_conflicting_merge_but_clean_rebase_chooses_rebase(git_repo, run_script)
         assert len(line.split()) <= 2
     assert worktree_count(repo) == 1
     repo.assert_no_transient_state()
+
+
+@pytest.mark.parametrize(
+    ("failed_action", "expected_message"),
+    [
+        ("remove", "failed to remove scratch worktree"),
+        ("prune", "failed to prune stale worktree registrations"),
+    ],
+)
+def test_rebase_cleanup_failures_are_reported_without_failing_rebase(
+    git_repo, run_script, tmp_path: Path, failed_action: str, expected_message: str
+) -> None:
+    """Cleanup command failures are diagnosed without changing the rebase result."""
+    repo = git_repo
+    repo.commit_file("f.txt", "base\n", "base")
+    repo.run_git("checkout", "-q", "-b", "target")
+    repo.commit_file("f.txt", "A\n", "target A")
+    repo.run_git("checkout", "-q", "main")
+    repo.commit_file("f.txt", "A\n", "main A")
+    repo.commit_file("f.txt", "B\n", "main B")
+
+    real_git = shutil.which("git")
+    assert real_git is not None
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    fake_git = fake_bin / "git"
+    fake_git.write_text(
+        "#!/bin/sh\n"
+        'if [ "$FAIL_WORKTREE_ACTION" = "remove" ] && '
+        '[ "$1" = "worktree" ] && [ "$2" = "remove" ]; then\n'
+        '  echo "simulated worktree remove failure" >&2\n'
+        "  exit 1\n"
+        "fi\n"
+        'if [ "$FAIL_WORKTREE_ACTION" = "prune" ] && '
+        '[ "$1" = "worktree" ] && [ "$2" = "prune" ]; then\n'
+        '  echo "simulated worktree prune failure" >&2\n'
+        "  exit 1\n"
+        "fi\n"
+        f"exec {shlex.quote(real_git)} \"$@\"\n"
+    )
+    fake_git.chmod(0o755)
+    env = repo.env
+    env["FAIL_WORKTREE_ACTION"] = failed_action
+    env["PATH"] = f"{fake_bin}:{env['PATH']}"
+
+    result = run_script("git-merge-or-rebase", "target", "--no-fetch", cwd=repo.path, env=env)
+
+    assert result.returncode == 0, result.stderr
+    assert expected_message in result.stderr
+    assert worktree_count(repo) == 1
+    assert repo.file("f.txt").read_text() == "B\n"
 
 
 def test_both_conflict_falls_back_to_merge_with_no_imerge(git_repo, run_script) -> None:

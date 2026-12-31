@@ -37,6 +37,74 @@ Options:
   -h, --help       show this help"""
 
 
+def cleanup_scratch_worktree(scratch: str) -> None:
+    """Remove a rebase probe worktree and report any cleanup problems."""
+    remove = subprocess.run(
+        ["git", "worktree", "remove", "--force", scratch],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if remove.returncode != 0:
+        detail = f": {remove.stderr.strip()}" if remove.stderr.strip() else ""
+        print(
+            f"git merge-or-rebase: failed to remove scratch worktree at {scratch}{detail}",
+            file=sys.stderr,
+        )
+
+    if os.path.lexists(scratch):
+        try:
+            shutil.rmtree(scratch)
+        except OSError as error:
+            print(
+                f"git merge-or-rebase: could not remove scratch worktree directory "
+                f"{scratch}: {error}",
+                file=sys.stderr,
+            )
+        if os.path.lexists(scratch):
+            print(
+                f"git merge-or-rebase: scratch worktree directory still exists at "
+                f"{scratch}",
+                file=sys.stderr,
+            )
+
+    prune = subprocess.run(
+        ["git", "worktree", "prune"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if prune.returncode != 0:
+        detail = f": {prune.stderr.strip()}" if prune.stderr.strip() else ""
+        print(
+            f"git merge-or-rebase: failed to prune stale worktree registrations{detail}",
+            file=sys.stderr,
+        )
+
+    registrations = subprocess.run(
+        ["git", "worktree", "list", "--porcelain"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if registrations.returncode != 0:
+        detail = (
+            f": {registrations.stderr.strip()}"
+            if registrations.stderr.strip()
+            else ""
+        )
+        print(
+            f"git merge-or-rebase: could not verify scratch worktree registration{detail}",
+            file=sys.stderr,
+        )
+    elif f"worktree {scratch}" in registrations.stdout.splitlines():
+        print(
+            f"git merge-or-rebase: scratch worktree remains registered after cleanup: "
+            f"{scratch}",
+            file=sys.stderr,
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the command-line interface."""
     args = sys.argv[1:] if argv is None else list(argv)
@@ -191,19 +259,7 @@ def main(argv: list[str] | None = None) -> int:
             stderr=subprocess.DEVNULL,
             check=False,
         )
-    subprocess.run(
-        ["git", "worktree", "remove", "--force", scratch],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
-    shutil.rmtree(scratch, ignore_errors=True)
-    subprocess.run(
-        ["git", "worktree", "prune"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
+    cleanup_scratch_worktree(scratch)
 
     if rebase_clean:
         # Rebase rewrites history, so warn if these commits were published.
