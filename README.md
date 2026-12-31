@@ -8,7 +8,20 @@ Project home: <https://github.com/chapmanjacobd/git-scripts>
 
 ## Install
 
-Clone the repository or unzip a release archive, then add the unpacked directory to your `PATH`:
+```sh
+pip install git-tui
+# or: uv tool install git-tui
+```
+
+Then use the scripts as Git subcommands:
+
+```sh
+git review
+git conflicts
+git edit
+```
+
+To run from a source checkout instead, add the unpacked directory to your `PATH`:
 
 ```sh
 git clone https://github.com/chapmanjacobd/git-scripts

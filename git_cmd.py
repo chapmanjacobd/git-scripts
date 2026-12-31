@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -65,7 +66,11 @@ def git(
 
 def sibling(name: str) -> str:
     """Return the path to a sibling command in this repository."""
-    return str(Path(__file__).resolve().with_name(name))
+    local = Path(__file__).resolve().with_name(name)
+    if local.exists():
+        return str(local)
+    installed = shutil.which(name)
+    return installed if installed is not None else str(local)
 
 
 def run_sibling(
