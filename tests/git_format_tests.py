@@ -116,6 +116,26 @@ def test_semantic_dump_uses_git_config(gitformat, tmp_path):
     assert b"core.bare\nfalse\x00" in dump
 
 
+def test_main_formats_gitmodules_without_changing_semantics(gitformat, tmp_path, capsys):
+    path = tmp_path / ".gitmodules"
+    path.write_text(
+        '[submodule "library"]\n'
+        "path=vendor/library\n"
+        "url=https://example.com/library.git\n"
+    )
+    before = gitformat.semantic_dump(path)
+
+    assert gitformat.main([str(path)]) == 0
+
+    assert path.read_text() == (
+        '[submodule "library"]\n'
+        "\tpath = vendor/library\n"
+        "\turl = https://example.com/library.git\n"
+    )
+    assert gitformat.semantic_dump(path) == before
+    assert f"formatted {path}" in capsys.readouterr().out
+
+
 def test_main_check_leaves_already_formatted_file_alone(gitformat, tmp_path, capsys):
     path = tmp_path / "config"
     path.write_text("[core]\n\tkey = value\n")

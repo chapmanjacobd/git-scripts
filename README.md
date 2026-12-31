@@ -143,7 +143,7 @@ BSD Zero Clause (0BSD), see `LICENSE`. Third-party scripts and personal host-spe
 | `git eol-ignore` | Disable end-of-line conversion and text detection in the current repository; --reset refreshes end-of-line conversion for the given paths. |
 | `git file` | Show a file's contents at a commit: git file <commit> <path>. |
 | `git filesize-diff` | Show file size changes between two commits or the index and a commit. |
-| `git format` | Normalize git-config-syntax files with Git semantic verification. |
+| `git format` | Normalize Git config files, including `.gitmodules`, with semantic verification. |
 | `git index-reset` | Rebuild the index from HEAD and mark modified files skip-worktree. |
 | `git is-ignored` | Print the ignore rule that matches each path. |
 | `git maintenance-aggressive` | Run Git maintenance gc, commit-graph, and incremental-repack tasks. |

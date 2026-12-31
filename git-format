@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Normalize git-config-syntax files (INI-like, not TOML).
+"""Normalize Git config-syntax files, including .gitmodules (INI-like, not TOML).
 
 Canonical form: [section "subsection"] headers with lowercase section/key
 names, one tab of indentation, "key = value" spacing, no trailing whitespace.
