@@ -218,6 +218,8 @@ def _plural_lines(count: int) -> str:
 
 
 def format_single_file_message(args, filename, status=None):
+    if status and status.startswith("D"):
+        return f"Deleted {_display_name(filename)}"
     diff_line = get_diff_line(args, filename)
     if diff_line:
         is_short_change = len(diff_line) < 120
@@ -299,7 +301,7 @@ def build_commit_message(args):
     if len(all_files) == 1:
         status = next(iter(files_by_status))
         filename = all_files[0]
-        if status.startswith('C'):
+        if status.startswith(("C", "D")):
             return format_single_file_message(args, filename, status)
         return format_single_file_message(args, filename)
 

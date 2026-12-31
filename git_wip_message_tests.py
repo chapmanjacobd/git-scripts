@@ -358,6 +358,25 @@ def test_build_commit_message_pure_rename(git_repo) -> None:
     assert wip.build_commit_message(staged_args()) == "Renamed old.txt -> new.txt"
 
 
+def test_build_commit_message_single_deletion(git_repo) -> None:
+    """A fully deleted file is reported as deleted, not by its removed text."""
+    repo = git_repo
+    repo.commit_file("gone.txt", "alpha\nbeta\n", "base")
+    repo.run_git("rm", "-q", "gone.txt")
+
+    assert wip.build_commit_message(staged_args()) == "Deleted gone.txt"
+
+
+def test_build_commit_message_multiple_deletions(git_repo) -> None:
+    """Multiple deleted files are grouped under one Deleted prefix."""
+    repo = git_repo
+    repo.commit_file("a.txt", "a\n", "base")
+    repo.commit_file("b.txt", "b\n", "base")
+    repo.run_git("rm", "-q", "a.txt", "b.txt")
+
+    assert wip.build_commit_message(staged_args()) == "Deleted a.txt, b.txt"
+
+
 def test_build_commit_message_rename_with_edit(git_repo) -> None:
     """A rename with a small edit reports the edited line."""
     repo = git_repo
