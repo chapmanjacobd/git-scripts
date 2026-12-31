@@ -1,6 +1,18 @@
 #!/usr/bin/env fish
 # Restore a deleted file from the commit before its deletion.
-set -l file $argv[1]
+# With --pick, choose one with fzf first.
+set -l file
+if test "$argv[1]" = --pick
+    set file (git log --diff-filter=D --summary | grep "delete mode" | awk '{print $4}' | sort -u | fzf --prompt="Select file to restore: ")
+    if test -z "$file"
+        return 0
+    end
+    set -l commit (git rev-list -n 1 HEAD -- "$file")
+    git checkout $commit~1 -- "$file"
+    return $status
+end
+
+set file $argv[1]
 if test -z "$file"
     echo "Usage: git undelete <file_path>"
     return 1

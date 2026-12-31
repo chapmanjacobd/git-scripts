@@ -1,4 +1,0 @@
-#!/usr/bin/env fish
-# Delete a local tag and push the deletion to origin.
-git tag --delete $argv
-git push origin :refs/tags/$argv

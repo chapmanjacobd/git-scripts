@@ -310,23 +310,14 @@ def test_dry_run_is_allowed_on_a_dirty_worktree(amend, git_repo) -> None:
 
 
 def test_amend_undo_restores_the_pre_amend_history(amend, git_repo) -> None:
-    """git amend-undo recognizes the rewrite and restores the old commits."""
+    """git amend --undo recognizes the rewrite and restores the old commits."""
     git_repo.commit_file("a.txt", "a\n", "parent")
     git_repo.commit_file("b.txt", "b\n", "child")
     old_head = git_repo.rev_parse()
 
     assert amend.main(["--yes"]) == 0
 
-    result = subprocess.run(
-        [str(ROOT / "git-amend-undo")],
-        cwd=git_repo.path,
-        env=git_repo.env,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-
-    assert result.returncode == 0, result.stderr
+    assert amend.main(["--undo"]) == 0
     assert git_repo.rev_parse() == old_head
     assert git_repo.output("status", "--short") == ""
 

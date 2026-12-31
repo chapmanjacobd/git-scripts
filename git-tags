@@ -1,4 +1,18 @@
 #!/usr/bin/env bash
-# List tags that contain the current commit.
+# List tags that contain the current commit, or delete tags locally and on origin.
 set -euo pipefail
+
+if [[ ${1:-} == -d || ${1:-} == --delete ]]; then
+    shift
+    if (( $# == 0 )); then
+        echo 'usage: git tags --delete <tag>...' >&2
+        exit 2
+    fi
+    git tag --delete "$@"
+    for tag in "$@"; do
+        git push origin ":refs/tags/$tag"
+    done
+    exit 0
+fi
+
 exec git tag --sort=creatordate --contains "$@"

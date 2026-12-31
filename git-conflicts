@@ -1087,9 +1087,35 @@ def main(argv):
     )
     parser.add_argument("--full", action="store_true", help="start with full context")
     parser.add_argument("--no-color", action="store_true", help="disable colors")
+    parser.add_argument(
+        "--keep-local",
+        action="store_true",
+        help="reset the index and restore deleted files from HEAD, then exit",
+    )
     opts = parser.parse_args(argv)
 
     root = repo_root()
+    if opts.keep_local:
+        reset = subprocess.run(["git", "-C", root, "reset"], check=False)
+        if reset.returncode != 0:
+            return reset.returncode
+        deleted = subprocess.run(
+            ["git", "-C", root, "ls-files", "-z", "--deleted"],
+            capture_output=True,
+            check=False,
+        )
+        if deleted.returncode != 0:
+            sys.stderr.buffer.write(deleted.stderr)
+            return deleted.returncode
+        paths = [path for path in deleted.stdout.split(b"\0") if path]
+        if paths:
+            checkout = subprocess.run(
+                ["git", "-C", root, "checkout", "--", *[os.fsdecode(p) for p in paths]],
+                check=False,
+            )
+            if checkout.returncode != 0:
+                return checkout.returncode
+        return 0
     if opts.paths:
         rels = []
         for p in opts.paths:

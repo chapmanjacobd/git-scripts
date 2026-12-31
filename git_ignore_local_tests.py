@@ -1,5 +1,5 @@
 #!/usr/bin/env pytest
-"""Tests for git-ignore-local."""
+"""Tests for git-ignore --local."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import pytest
 
 from conftest import GitRepo
 
-SCRIPT = Path(__file__).with_name("git-ignore-local")
+SCRIPT = Path(__file__).with_name("git-ignore")
 
 
 def run_ignore(
@@ -20,9 +20,9 @@ def run_ignore(
     cwd: Path | None = None,
     input: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run git-ignore-local in *repo* or *cwd*."""
+    """Run git-ignore --local in *repo* or *cwd*."""
     return subprocess.run(
-        [str(SCRIPT), *args],
+        [str(SCRIPT), "--local", *args],
         cwd=cwd if cwd is not None else repo.path,
         env=repo.env,
         text=True,
@@ -53,11 +53,11 @@ def test_local_pattern_is_added_and_matches_untracked_files(git_repo: GitRepo) -
 
 
 def test_git_subcommand_dispatch_finds_script(git_repo: GitRepo) -> None:
-    """`git ignore-local` resolves the helper through PATH."""
+    """`git ignore --local` resolves the helper through PATH."""
     env = git_repo.env
     env["PATH"] = f"{SCRIPT.parent}:{env.get('PATH', '')}"
     result = subprocess.run(
-        ["git", "ignore-local", "notes.txt"],
+        ["git", "ignore", "--local", "notes.txt"],
         cwd=git_repo.path,
         env=env,
         text=True,
@@ -162,7 +162,7 @@ def test_literal_added_file_is_ignored_in_a_linked_worktree(
     (worktree / "new.txt").write_text("new\n")
 
     result = subprocess.run(
-        [str(SCRIPT), "-F", "new.txt"],
+        [str(SCRIPT), "--local", "-F", "new.txt"],
         cwd=worktree,
         env=git_repo.env,
         text=True,
@@ -208,7 +208,7 @@ def test_not_inside_a_repository_fails(
     outside.mkdir()
 
     result = subprocess.run(
-        [str(SCRIPT), "file.txt"],
+        [str(SCRIPT), "--local", "file.txt"],
         cwd=outside,
         text=True,
         capture_output=True,

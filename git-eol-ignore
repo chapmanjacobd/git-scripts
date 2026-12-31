@@ -1,5 +1,18 @@
 #!/usr/bin/env fish
 # Disable end-of-line conversion and text detection in the current repository.
+# With --reset <path>..., refresh end-of-line conversion for those paths.
+if test "$argv[1]" = --reset
+    set -e argv[1]
+    if test (count $argv) -eq 0
+        echo 'usage: git eol-ignore --reset <path>...' >&2
+        return 2
+    end
+    echo "git eol-ignore: refreshing $argv; if interrupted, run: git reset -- $argv" >&2
+    git rm --cached -- $argv
+    and git restore --source=HEAD --staged --worktree -- $argv
+    return $status
+end
+
 git config --local core.autocrlf false
 git config --local core.safecrlf false
 git config --local core.text false

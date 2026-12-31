@@ -363,10 +363,10 @@ def stash_applies_cleanly(env, stash_sha):
 
 def ignore_local_command():
     """Build the command that updates the repository-local exclude file."""
-    sibling = Path(__file__).resolve().with_name("git-ignore-local")
+    sibling = Path(__file__).resolve().with_name("git-ignore")
     if sibling.is_file():
-        return [sys.executable, str(sibling), "--literal", "--"]
-    return ["git", "ignore-local", "--literal", "--"]
+        return [sys.executable, str(sibling), "--local", "--literal", "--"]
+    return ["git", "ignore", "--local", "--literal", "--"]
 
 
 def rollback_preserved(env, hidden, untracked_paths):

@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""Add repository-relative paths or patterns to the shared .gitignore.
+"""Add repository-relative paths or patterns to .gitignore or the local exclude.
 
-With --untrack, also remove the paths from the index, commit the removal, and
-keep the working files on disk.
+Use --local to write to .git/info/exclude instead of .gitignore, and --get to
+download a GitHub .gitignore template atomically into .gitignore. With
+--untrack, also remove the paths from the index, commit the removal, and keep
+the working files on disk.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import shlex
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from git_ignore import (
@@ -27,12 +32,40 @@ configure_stdio()
 PROG = "git ignore"
 
 
+def download_template(root: Path, language: str) -> None:
+    """Download *language*'s GitHub ignore template into the root .gitignore."""
+    url = (
+        "https://raw.githubusercontent.com/github/gitignore/refs/heads/main/"
+        f"{language}.gitignore"
+    )
+    target = root / ".gitignore"
+    fd, temporary = tempfile.mkstemp(dir=target.parent, prefix=".gitignore.")
+    os.close(fd)
+    try:
+        result = subprocess.run(
+            ["curl", "-fsSL", url, "-o", temporary],
+            check=False,
+        )
+        if result.returncode != 0:
+            raise IgnoreError(
+                f"could not download {language}.gitignore; .gitignore is unchanged"
+            )
+        os.replace(temporary, target)
+    except OSError as exc:
+        raise IgnoreError(f"could not replace .gitignore: {exc}") from exc
+    finally:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog=PROG,
         description=(
             "Add repository-root paths or gitignore patterns to .gitignore "
-            "without changing the index."
+            "or the repository-local exclude file without changing the index."
         ),
     )
     parser.add_argument(
@@ -42,28 +75,53 @@ def main(argv: list[str] | None = None) -> int:
         help="escape each argument so it matches only that exact path",
     )
     parser.add_argument(
+        "--local",
+        action="store_true",
+        help="write to .git/info/exclude instead of .gitignore",
+    )
+    parser.add_argument(
+        "--get",
+        metavar="LANG",
+        help="download GitHub's LANG .gitignore template into .gitignore",
+    )
+    parser.add_argument(
         "-u",
         "--untrack",
         action="store_true",
         help="untrack the paths, commit the removal, and ignore them",
     )
-    parser.add_argument("paths", nargs="+", metavar="PATH", help="paths or patterns")
+    parser.add_argument("paths", nargs="*", metavar="PATH", help="paths or patterns")
     args = parser.parse_args(argv)
+    if args.get is not None and (
+        args.paths or args.local or args.literal or args.untrack
+    ):
+        parser.error("--get cannot be combined with paths or other options")
+    if args.get is None and not args.paths:
+        parser.error("the following arguments are required: PATH")
 
     try:
         cwd = str(Path.cwd())
         root = Path(git_out(["rev-parse", "--show-toplevel"], cwd))
+        if args.get is not None:
+            download_template(root, args.get)
+            return 0
+        if args.local:
+            exclude_text = git_out(["rev-parse", "--git-path", "info/exclude"], cwd)
+            target = Path(exclude_text)
+            if not target.is_absolute():
+                target = Path(cwd) / target
+        else:
+            target = root / ".gitignore"
         patterns = []
         commands = []
         relative_paths = []
         for argument in args.paths:
             relative = normalize(root, cwd, argument)
             pattern = escape_literal(relative) if args.literal else relative
-            patterns.append("/" + pattern)
+            patterns.append(pattern if args.local else "/" + pattern)
             relative_paths.append(relative)
             absolute = str(root / relative.rstrip("/"))
             commands.append((absolute, relative))
-        target = root / ".gitignore"
         if args.untrack:
             untrack_and_ignore(root, relative_paths, target, patterns, PROG)
         else:
@@ -72,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{PROG}: {exc}", file=sys.stderr)
         return 1
 
-    if not args.untrack:
+    if not args.untrack and not args.local:
         for absolute, relative in commands:
             print(shlex.join(["git", "reset", "--", absolute]))
             print(shlex.join(["git", "rm", "--cached", "--", absolute]))

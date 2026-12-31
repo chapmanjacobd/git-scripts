@@ -6,6 +6,8 @@ from __future__ import annotations
 import os
 import shutil
 import stat
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -40,20 +42,27 @@ def fake_command(repo, tmp_path: Path, name: str, body: str) -> dict[str, str]:
     return env
 
 
-def test_ignore_get_keeps_the_old_file_when_the_download_fails(git_repo, run_fish, fish_env, tmp_path: Path) -> None:
+def test_ignore_get_keeps_the_old_file_when_the_download_fails(git_repo, tmp_path: Path) -> None:
     """A failed or interrupted download must not truncate .gitignore."""
     repo = git_repo
     repo.file(".gitignore").write_text("old\n")
+    script = Path(__file__).with_name("git-ignore")
 
     env = fake_command(repo, tmp_path, "curl", FAKE_CURL)
-    env["XDG_CONFIG_HOME"] = fish_env["XDG_CONFIG_HOME"]
-    result = run_fish("git-ignore-get", "Python", cwd=repo.path, env=env | {"FAKE_CURL_FAIL": "1"})
+    result = subprocess.run(
+        [sys.executable, str(script), "--get", "Python"],
+        cwd=repo.path, env=env | {"FAKE_CURL_FAIL": "1"},
+        text=True, capture_output=True, check=False,
+    )
 
     assert result.returncode != 0
     assert repo.file(".gitignore").read_text() == "old\n"
     assert list(repo.path.glob(".gitignore.*")) == []
 
-    result = run_fish("git-ignore-get", "Python", cwd=repo.path, env=env)
+    result = subprocess.run(
+        [sys.executable, str(script), "--get", "Python"],
+        cwd=repo.path, env=env, text=True, capture_output=True, check=False,
+    )
     assert result.returncode == 0
     assert repo.file(".gitignore").read_text() == "downloaded\n"
     assert list(repo.path.glob(".gitignore.*")) == []
@@ -187,12 +196,12 @@ def test_index_reset_restores_the_index_when_reset_fails(git_repo, run_fish, fis
     assert repo.output("diff", "--name-only") == "f.txt"
 
 
-def test_reset_eol_prints_its_recovery_command(git_repo, run_fish, fish_env) -> None:
+def test_eol_ignore_reset_prints_its_recovery_command(git_repo, run_fish, fish_env) -> None:
     """The staged-deletion window is announced with the command that closes it."""
     repo = git_repo
     repo.commit_file("f.txt", "one\n", "base")
 
-    result = run_fish("git-reset-eol", "f.txt", cwd=repo.path, env=fish_env)
+    result = run_fish("git-eol-ignore", "--reset", "f.txt", cwd=repo.path, env=fish_env)
 
     assert result.returncode == 0, result.stderr
     assert "git reset -- f.txt" in result.stderr

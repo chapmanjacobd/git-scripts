@@ -511,6 +511,17 @@ def build_parser(frontend: Frontend = ABSORB) -> argparse.ArgumentParser:
         action="store_true",
         help="log every git command",
     )
+    if frontend.amend:
+        parser.add_argument(
+            "--undo",
+            action="store_true",
+            help="undo the most recent amend and stage its changes",
+        )
+        parser.add_argument(
+            "--reset-author",
+            action="store_true",
+            help="open a rebase that resets author and committer identity",
+        )
     return parser
 
 

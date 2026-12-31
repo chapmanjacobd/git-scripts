@@ -1,3 +1,0 @@
-#!/usr/bin/env fish
-# Reset the index and restore deleted files from HEAD.
-git reset && git ls-files -z --deleted | xargs -0 git checkout --
