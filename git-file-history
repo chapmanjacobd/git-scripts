@@ -8,12 +8,45 @@ from __future__ import annotations
 import subprocess
 import sys
 
+USAGE = """usage: git file-history [--] <path>
+
+Follow one path through its full history, including renames.
+
+Git's --follow option supports exactly one path. Multiple paths are rejected
+instead of producing a misleading combined rename-following history.
+"""
+
+
+def usage_error(message: str) -> int:
+    """Print *message* and usage information for an invalid invocation."""
+    print(f"git file-history: {message}", file=sys.stderr)
+    sys.stderr.write(USAGE)
+    return 2
+
 
 def main(argv: list[str] | None = None) -> int:
     """Run the command-line interface."""
     args = sys.argv[1:] if argv is None else list(argv)
+
+    if args and args[0] in ("-h", "--help"):
+        sys.stdout.write(USAGE)
+        return 0
+
+    if args and args[0] == "--":
+        paths = args[1:]
+    else:
+        paths = args
+
+    if not paths:
+        return usage_error("a path is required")
+    if len(paths) > 1:
+        return usage_error(
+            "multiple paths are not supported; "
+            "git log --follow requires exactly one pathspec"
+        )
+
     return subprocess.run(
-        ["git", "log", "--follow", "-p", "--", *args],
+        ["git", "log", "--follow", "-p", "--", paths[0]],
         check=False,
     ).returncode
 
