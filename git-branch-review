@@ -11,14 +11,17 @@ import sys
 
 from git_cmd import capture_sibling, git_capture, git_stdout, read_prompt
 
-USAGE = """Usage: git branch-review [--dry-run] [--yes] [base-branch]
+USAGE = """Usage: git branch-review [--dry-run] [-v|-vv] [--yes] [base-branch]
 
 Review local branches that are not merged into the base branch.
-Each branch diff is shown in Git's pager before the decision.
+By default, branch diffs are hidden. Use -v for diff stats or -vv for the
+full stat and patch review in Git's pager before the decision.
 Use m to merge into the current branch, d/y to force-delete, s to skip, or q to quit.
 
 Options:
   --dry-run   List branches and exit
+  -v          Show diff stats for each branch
+  -vv         Show diff stats and the full patch for each branch
   -y, --yes   Delete every reviewable branch without prompting
   -h, --help  Show this help"""
 
@@ -51,11 +54,14 @@ def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else list(argv)
     dry_run = False
     assume_yes = False
+    verbosity = 0
     target = ""
 
     for arg in args:
         if arg == "--dry-run":
             dry_run = True
+        elif arg in ("-v", "-vv"):
+            verbosity = min(2, verbosity + len(arg) - 1)
         elif arg in ("--yes", "-y"):
             assume_yes = True
         elif arg in ("--help", "-h"):
@@ -192,23 +198,22 @@ def main(argv: list[str] | None = None) -> int:
                 "This branch is checked out in a worktree; it cannot be deleted here."
             )
 
-        diff_status = subprocess.run(
-            [
-                "git",
-                "diff",
-                "--stat",
-                "--patch",
-                "--find-renames",
-                f"{target}...{branch}",
-            ],
-            check=False,
-        ).returncode
-        if diff_status != 0:
-            print(
-                f"git branch-review: diff/pager exited with status {diff_status}; "
-                "continuing to the action prompt",
-                file=sys.stderr,
-            )
+        if verbosity:
+            diff_args = ["diff", "--stat"]
+            if verbosity >= 2:
+                diff_args.append("--patch")
+            diff_args.extend(["--find-renames", f"{target}...{branch}"])
+            diff_command = ["git"]
+            if assume_yes:
+                diff_command.append("--no-pager")
+            diff_command.extend(diff_args)
+            diff_status = subprocess.run(diff_command, check=False).returncode
+            if diff_status != 0:
+                print(
+                    f"git branch-review: diff/pager exited with status {diff_status}; "
+                    "continuing to the action prompt",
+                    file=sys.stderr,
+                )
 
         if kind != "available":
             continue
