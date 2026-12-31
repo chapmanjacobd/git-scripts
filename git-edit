@@ -10,6 +10,7 @@ import pty
 import re
 import select
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -23,10 +24,10 @@ from git_io import configure_stdio
 configure_stdio()
 
 PROG = "git edit"
-USAGE = f"""usage: {PROG} [--preserve-tree] [<commit>[:<path>]]
-       {PROG} [--preserve-tree] <commit> <path>
-       {PROG} [--preserve-tree] <path>
-       {PROG} [--preserve-tree] -- <path>"""
+USAGE = f"""usage: {PROG} [--preserve-tree] [--select] [<commit>[:<path>]]
+       {PROG} [--preserve-tree] [--select] <commit> [<path>...]
+       {PROG} [--preserve-tree] <path>...
+       {PROG} [--preserve-tree] -- <path>..."""
 
 HELP = f"""{USAGE}
 
@@ -34,8 +35,8 @@ Interactively choose which hunks of <commit> (default: HEAD) to keep.
 The commit message is preserved. Unselected hunks are saved in a stash,
 and a file whose hunks are all unselected is reverted to its parent
 version (deleted if the commit added it). Selecting no hunks therefore
-drops that path's changes, or the whole commit's changes when no <path>
-is given; the dropped changes are saved in a stash.
+drops those paths' changes, or the whole commit's changes when no
+<path> is given; the dropped changes are saved in a stash.
 
 With --preserve-tree, after a successful rewrite, unselected changes in
 tracked paths are restored and those whole paths are marked skip-worktree;
@@ -44,9 +45,13 @@ paths absent from the replacement commit are added to .git/info/exclude.
 At a hunk prompt, x or q aborts without changing the commit. Uppercase Q
 declines all remaining hunks and continues the edit.
 
-With <path>, only that file's changes in the commit are editable and
-the rest of the commit is kept as-is. <path> is relative to the current
-directory, or to the repository root when absolute.
+With <path>..., only those files' changes in the commit are editable
+and the rest of the commit is kept as-is. Paths are relative to the
+current directory, or to the repository root when absolute.
+
+With --select, fzf lists the changed text files in the commit and lets
+you pick one or more paths to edit. The commit defaults to HEAD; paths
+cannot be given separately with --select.
 
 Without a commit, a single argument that names a path is resolved to
 the most recent commit on HEAD that touched it. Append ^ to edit the
@@ -553,6 +558,60 @@ def path_commits(path, env, limit=1):
     return git_out(["rev-list", "-n", str(limit), "HEAD", "--", path], env=literal_env).decode().split()
 
 
+def selectable_paths(parent, target, env):
+    """Return changed non-binary file paths that exist in *target*."""
+    path_env = env.copy()
+    path_env["GIT_LITERAL_PATHSPECS"] = "1"
+    numstat = git_out(
+        ["diff", "--numstat", "-z", "--no-renames", parent, target],
+        env=env,
+    )
+    paths = []
+    for entry in numstat.split(b"\0"):
+        if not entry:
+            continue
+        fields = entry.split(b"\t", 2)
+        if len(fields) != 3:
+            continue
+        if fields[0] == b"-" and fields[1] == b"-":
+            continue
+        path = os.fsdecode(fields[2])
+        if tree_entry(target, path, path_env):
+            paths.append(path)
+    return paths
+
+
+def select_paths_with_fzf(paths, env):
+    """Let the user pick one or more paths with fzf; return the selection."""
+    fzf = shutil.which("fzf")
+    if fzf is None:
+        raise AmeditError("fzf is required for --select")
+    command = [
+        fzf,
+        "--multi",
+        "--read0",
+        "--print0",
+        "--prompt",
+        "select paths to edit> ",
+    ]
+    try:
+        proc = subprocess.run(
+            command,
+            env=env,
+            input=join_z(paths),
+            capture_output=True,
+            check=False,
+        )
+    except OSError as exc:
+        raise AmeditError(f"could not launch fzf: {exc}") from exc
+    if proc.returncode in (1, 130):
+        return []
+    if proc.returncode != 0:
+        detail = proc.stderr.decode("utf-8", "replace").strip()
+        raise AmeditError(detail or "fzf failed")
+    return split_z(proc.stdout)
+
+
 def split_ancestry(token):
     """Split trailing ^ and ~N suffixes, returning (base, steps back)."""
     steps = 0
@@ -583,8 +642,8 @@ def diff_has_changes(args, env):
     raise AmeditError(detail or "could not inspect the working tree")
 
 
-def report_dropped(commit, path, stash_sha):
-    scope = f"changes to {path}" if path is not None else "changes"
+def report_dropped(commit, paths, stash_sha):
+    scope = f"changes to {', '.join(paths)}" if paths else "changes"
     location = f"(saved in stash {stash_sha})" if stash_sha else "(left in the working tree)"
     print(
         f"{PROG}: no hunks selected; dropped {scope} from {commit[:12]} {location}",
@@ -821,6 +880,7 @@ def main(argv):
         return 0
 
     preserve_tree = False
+    select = False
     operands = []
     literal = False
     for arg in argv:
@@ -828,6 +888,8 @@ def main(argv):
             literal = True
         elif not literal and arg == "--preserve-tree":
             preserve_tree = True
+        elif not literal and arg == "--select":
+            select = True
         elif not literal and arg.startswith("-"):
             print(USAGE, file=sys.stderr)
             return 2
@@ -835,29 +897,21 @@ def main(argv):
             operands.append((arg, literal))
 
     commit = None
-    path = None
+    paths = []
     lookup = None
     path_mode = False
     if not operands:
         commit = "HEAD"
+    elif operands[0][1]:
+        paths = [arg for arg, _ in operands]
+        path_mode = True
     elif len(operands) == 1:
-        arg, arg_literal = operands[0]
-        if arg_literal:
-            path = arg
-            path_mode = True
-        else:
-            lookup = arg
-    elif len(operands) == 2:
-        (first, first_literal), (second, _) = operands
-        if first_literal:
-            print(USAGE, file=sys.stderr)
-            return 2
-        commit, path = first, second
+        lookup = operands[0][0]
     else:
-        print(USAGE, file=sys.stderr)
-        return 2
+        commit = operands[0][0]
+        paths = [arg for arg, _ in operands[1:]]
 
-    if path is not None and not path:
+    if any(not path for path in paths):
         print(f"{PROG}: empty path", file=sys.stderr)
         return 2
 
@@ -894,35 +948,57 @@ def main(argv):
             else:
                 base, sep, maybe_path = lookup.partition(":")
                 if sep and is_commit(base, real_env):
-                    commit, path = base, maybe_path
-                    if not path:
+                    commit = base
+                    paths = [maybe_path]
+                    if not maybe_path:
                         raise AmeditError("empty path")
                 else:
-                    path = lookup
+                    if select:
+                        raise AmeditError("--select requires a commit")
+                    paths = [lookup]
                     path_mode = True
-        elif commit is None:
-            path_mode = True
 
         if path_mode:
-            exact = repo_path(path)
-            commits = path_commits(exact, real_env)
-            steps = 0
-            if commits:
-                path = exact
+            if select:
+                raise AmeditError("--select cannot be combined with paths")
+            if len(paths) == 1:
+                exact = repo_path(paths[0])
+                commits = path_commits(exact, real_env)
+                steps = 0
+                if commits:
+                    paths = [exact]
+                else:
+                    base, steps = split_ancestry(paths[0])
+                    if steps:
+                        paths = [repo_path(base)]
+                        commits = path_commits(paths[0], real_env, steps + 1)
+                    if len(commits) <= steps:
+                        if lookup is not None and not steps:
+                            raise AmeditError(f"not a commit or a path with history: {lookup}")
+                        if not commits:
+                            raise AmeditError(f"no commits touch path: {paths[0]}")
+                        raise AmeditError(
+                            f"only {len(commits)} commit(s) touch {paths[0]}; "
+                            f"cannot go back {steps}"
+                        )
+                commit = commits[steps]
             else:
-                base, steps = split_ancestry(path)
-                if steps:
-                    path = repo_path(base)
-                    commits = path_commits(path, real_env, steps + 1)
-                if len(commits) <= steps:
-                    if lookup is not None and not steps:
-                        raise AmeditError(f"not a commit or a path with history: {lookup}")
-                    if not commits:
-                        raise AmeditError(f"no commits touch path: {path}")
-                    raise AmeditError(f"only {len(commits)} commit(s) touch {path}; " f"cannot go back {steps}")
-            commit = commits[steps]
-        elif path is not None:
-            path = repo_path(path)
+                paths = [repo_path(path) for path in paths]
+                literal_env = real_env.copy()
+                literal_env["GIT_LITERAL_PATHSPECS"] = "1"
+                commits = git_out(
+                    ["rev-list", "-n", "1", "HEAD", "--", *paths],
+                    env=literal_env,
+                ).decode().split()
+                if not commits:
+                    raise AmeditError("no commits touch the selected paths")
+                commit = commits[0]
+        elif paths:
+            if select:
+                raise AmeditError("--select cannot be combined with paths")
+            paths = [repo_path(path) for path in paths]
+        if paths:
+            paths = list(dict.fromkeys(paths))
 
         for marker in (
             "rebase-merge",
@@ -973,8 +1049,22 @@ def main(argv):
         if len(parent_line) > 2:
             raise AmeditError("merge commits are not supported")
 
-        path_in_parent = False
-        if path is not None:
+        if select:
+            candidates = selectable_paths(parent, target, real_env)
+            if not candidates:
+                print(
+                    f"{PROG}: no selectable files changed in {target[:12]}",
+                    file=sys.stderr,
+                )
+                return 0
+            paths = select_paths_with_fzf(candidates, real_env)
+            if not paths:
+                print(f"{PROG}: no files selected", file=sys.stderr)
+                return 0
+            paths = list(dict.fromkeys(paths))
+
+        path_in_parent = {}
+        for path in paths:
             proc = _git(
                 ["cat-file", "-t", f"{target}:{path}"],
                 env=real_env,
@@ -985,7 +1075,7 @@ def main(argv):
                 raise AmeditError(f"path does not exist in {target[:12]}: {path}")
             if proc.stdout.strip() != b"blob":
                 raise AmeditError(f"not a file in {target[:12]}: {path}")
-            path_in_parent = bool(tree_entry(parent, path, pathspec_env))
+            path_in_parent[path] = bool(tree_entry(parent, path, pathspec_env))
             changed = False
             binary_path = False
             numstat = git_out(
@@ -1038,8 +1128,9 @@ def main(argv):
             if tag == b"S":
                 skip_paths.append(os.fsdecode(skip_path))
         skip_set = set(skip_paths)
-        if path is not None and path in skip_set:
-            raise AmeditError(f"cannot edit a skip-worktree path: {path}")
+        for path in paths:
+            if path in skip_set:
+                raise AmeditError(f"cannot edit a skip-worktree path: {path}")
 
         if rebasing:
             editor = f"{shlex.quote(sys.executable)} " f"{shlex.quote(str(Path(__file__).resolve()))} --sequence-editor"
@@ -1072,10 +1163,10 @@ def main(argv):
 
         temp_env = real_env.copy()
         temp_env["GIT_INDEX_FILE"] = tmp_index
-        if path is not None:
+        if paths:
             temp_env["GIT_LITERAL_PATHSPECS"] = "1"
 
-        git_run(["read-tree", target if path is not None else parent], env=temp_env)
+        git_run(["read-tree", target if paths else parent], env=temp_env)
 
         added = split_z(
             git_out(
@@ -1093,22 +1184,23 @@ def main(argv):
         )
 
         add_args = ["add", "-p"]
-        if path is not None:
-            entry = tree_entry(parent, path, pathspec_env)
-            if entry:
-                git_run(
-                    ["update-index", "-z", "--index-info"],
-                    env=temp_env,
-                    input=entry,
-                )
-            else:
-                git_run(
-                    ["update-index", "--force-remove", "-z", "--stdin"],
-                    env=temp_env,
-                    input=join_z([path]),
-                )
-                git_run(["add", "-N", "-f", "--", path], env=temp_env)
-            add_args += ["--", path]
+        if paths:
+            for path in paths:
+                entry = tree_entry(parent, path, pathspec_env)
+                if entry:
+                    git_run(
+                        ["update-index", "-z", "--index-info"],
+                        env=temp_env,
+                        input=entry,
+                    )
+                else:
+                    git_run(
+                        ["update-index", "--force-remove", "-z", "--stdin"],
+                        env=temp_env,
+                        input=join_z([path]),
+                    )
+                    git_run(["add", "-N", "-f", "--", path], env=temp_env)
+            add_args += ["--", *paths]
         else:
             to_add = [added_path for added_path in added if added_path not in skip_set]
             for chunk in chunks(to_add):
@@ -1196,17 +1288,17 @@ def main(argv):
 
         run_add_patch(add_args, temp_env)
 
-        if path is not None:
-            empty_additions = [] if path_in_parent else [path]
+        if paths:
+            empty_additions = [path for path in paths if not path_in_parent.get(path)]
         else:
             empty_additions = [added_path for added_path in added if added_path not in skip_set]
         empty_blob = git_out(["hash-object", "-t", "blob", "--stdin"], env=real_env, input=b"").strip()
         drop_empty_additions(empty_additions, temp_env, empty_blob)
 
         unchanged = (
-            ["diff-index", "--cached", "--quiet", parent]
-            if path is None
-            else ["diff-index", "--cached", "--quiet", parent, "--", path]
+            ["diff-index", "--cached", "--quiet", parent, "--", *paths]
+            if paths
+            else ["diff-index", "--cached", "--quiet", parent]
         )
         unselected = _git(unchanged, env=temp_env, capture=True, check=False)
         dropped = unselected.returncode == 0
@@ -1269,7 +1361,7 @@ def main(argv):
                     file=sys.stderr,
                 )
             if dropped:
-                report_dropped(target, path, stash_sha)
+                report_dropped(target, paths, stash_sha)
             return 0
 
         stash_sha = None
@@ -1349,7 +1441,7 @@ def main(argv):
             )
 
         if dropped:
-            report_dropped(target, path, stash_sha)
+            report_dropped(target, paths, stash_sha)
         return 0
     except AmeditError as exc:
         if rebasing and not keep_rebase:

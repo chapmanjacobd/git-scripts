@@ -414,6 +414,72 @@ def test_path_limited_edit_leaves_other_files_alone(git_repo, monkeypatch: pytes
     assert "second-change" in repo.run_git("stash", "show", "-p").stdout
 
 
+def test_multiple_paths_only_edit_selected_files(
+    git_repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Multiple paths can be hunk-selected while the rest of the commit stays."""
+    repo = git_repo
+    repo.commit_file("a.txt", numbered(), "base a")
+    repo.commit_file("b.txt", numbered(), "base b")
+    repo.commit_file("c.txt", "base c\n", "base c")
+    repo.file("a.txt").write_text(two_hunks())
+    repo.file("b.txt").write_text(two_hunks())
+    repo.file("c.txt").write_text("target c\n")
+    repo.run_git("add", "a.txt", "b.txt", "c.txt")
+    repo.run_git("commit", "-m", "target")
+    target = repo.rev_parse()
+
+    answer_add_p(monkeypatch, "y\nn\ny\nn\n\n")
+    assert ge.main([target, "a.txt", "b.txt"]) == 0
+
+    assert repo.run_git("show", "HEAD:a.txt").stdout == first_hunk_only()
+    assert repo.run_git("show", "HEAD:b.txt").stdout == first_hunk_only()
+    assert repo.run_git("show", "HEAD:c.txt").stdout == "target c\n"
+    assert repo.output("status", "--porcelain") == ""
+    assert len(repo.stash_entries()) == 1
+    assert repo.run_git("stash", "show", "-p").stdout.count("second-change") == 2
+
+
+def test_select_lists_changed_files_and_edits_checked_paths(
+    git_repo, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """--select feeds changed text files to fzf and edits the checked paths."""
+    repo = git_repo
+    repo.commit_file("a.txt", numbered(), "base a")
+    repo.commit_file("b.txt", numbered(), "base b")
+    repo.commit_file("c.txt", numbered(), "base c")
+    repo.file("a.txt").write_text(two_hunks())
+    repo.file("b.txt").write_text(two_hunks())
+    repo.file("c.txt").write_text(two_hunks())
+    repo.run_git("add", "a.txt", "b.txt", "c.txt")
+    repo.run_git("commit", "-m", "target")
+    target = repo.rev_parse()
+
+    outside = tmp_path.parent / f"{tmp_path.name}-select"
+    bindir = outside / "fakebin"
+    bindir.mkdir(parents=True)
+    fzf_input = outside / "fzf-input"
+    fake_fzf = bindir / "fzf"
+    fake_fzf.write_text(
+        "#!/bin/sh\n"
+        'cat > "$FAKE_FZF_INPUT"\n'
+        "printf 'a.txt\\000c.txt\\000'\n"
+    )
+    fake_fzf.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_FZF_INPUT", str(fzf_input))
+
+    answer_add_p(monkeypatch, "y\nn\ny\nn\n\n")
+    assert ge.main(["--select", target]) == 0
+
+    assert set(ge.split_z(fzf_input.read_bytes())) == {"a.txt", "b.txt", "c.txt"}
+    assert repo.run_git("show", "HEAD:a.txt").stdout == first_hunk_only()
+    assert repo.run_git("show", "HEAD:b.txt").stdout == two_hunks()
+    assert repo.run_git("show", "HEAD:c.txt").stdout == first_hunk_only()
+    assert repo.output("status", "--porcelain") == ""
+    assert len(repo.stash_entries()) == 1
+
+
 def test_editing_an_older_commit_replays_later_commits(git_repo, monkeypatch: pytest.MonkeyPatch) -> None:
     """The rewritten commit is replayed under later commits and the rest is stashed."""
     repo = git_repo
