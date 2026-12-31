@@ -4,13 +4,15 @@
 """Create a new branch with an empty history.
 
 Puts the new branch in the same state as the first branch of a newly created
-repository, leaving all other branches untouched. The working tree is cleaned
-so no files from the old history remain.
+repository, leaving all other branches untouched. Files tracked by the old
+index are removed, while untracked and ignored files remain unless --force is
+given.
 """
 
 from __future__ import annotations
 
 import argparse
+import shutil
 import sys
 from pathlib import Path
 
@@ -21,7 +23,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse command-line arguments."""
     parser = argparse.ArgumentParser(
         prog="git-create-empty",
-        description="Create a new branch with an empty history and clean the worktree.",
+        description=(
+            "Create a new orphan branch, remove files tracked by the current "
+            "index, and preserve untracked and ignored files."
+        ),
     )
     parser.add_argument(
         "branch",
@@ -31,9 +36,51 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "-f",
         "--force",
         action="store_true",
-        help="discard uncommitted, untracked, and ignored files",
+        help="discard uncommitted changes to tracked files, untracked, and ignored files",
     )
     return parser.parse_args(argv)
+
+
+def _tracked_paths(root: Path) -> list[Path] | None:
+    """Return paths tracked by the current index, or None if Git failed."""
+    tracked = git_capture(["ls-files", "--cached", "-z"], cwd=root)
+    if tracked.returncode != 0:
+        return None
+    return [Path(path) for path in tracked.stdout.rstrip("\0").split("\0") if path]
+
+
+def _remove_tracked_files(root: Path, paths: list[Path]) -> OSError | None:
+    """Remove files from the old index without touching other worktree files."""
+    for relative_path in paths:
+        path = root / relative_path
+        try:
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink(missing_ok=True)
+        except OSError as error:
+            return error
+    return None
+
+
+def _restore_index(index: Path, backup: Path) -> OSError | None:
+    """Restore the old index after a failed branch switch."""
+    try:
+        shutil.copyfile(backup, index)
+    except OSError as error:
+        return error
+    return None
+
+
+def _remove_backup(backup: Path, index_existed: bool) -> OSError | None:
+    """Remove a temporary index backup when one was created."""
+    if not index_existed:
+        return None
+    try:
+        backup.unlink(missing_ok=True)
+    except OSError as error:
+        return error
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -64,17 +111,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"git-create-empty: branch already exists: {branch}", file=sys.stderr)
         return 1
 
-    status = git_capture(
-        ["status", "--porcelain", "--ignored", "--untracked-files=all"],
-        cwd=root,
-    )
+    status = git_capture(["status", "--porcelain", "--untracked-files=no"], cwd=root)
     if status.returncode != 0:
         message = status.stderr.rstrip("\n")
         print(f"git-create-empty: {message}", file=sys.stderr)
         return 1
     if status.stdout and not args.force:
         print(
-            "git-create-empty: working tree has changes; "
+            "git-create-empty: working tree has tracked or staged changes; "
             "use --force to discard them",
             file=sys.stderr,
         )
@@ -88,30 +132,106 @@ def main(argv: list[str] | None = None) -> int:
     if index.returncode != 0 or not index_text:
         print("git-create-empty: could not locate the git index", file=sys.stderr)
         return 1
+    index_path = Path(index_text)
+
+    tracked_paths = _tracked_paths(root)
+    if tracked_paths is None:
+        print("git-create-empty: could not read the git index", file=sys.stderr)
+        return 1
+
+    backup_path = index_path.with_name(f"{index_path.name}.git-create-empty-backup")
+    index_existed = index_path.exists()
+    if index_existed and backup_path.exists():
+        print(
+            "git-create-empty: an index backup already exists; "
+            "remove it before retrying",
+            file=sys.stderr,
+        )
+        return 1
+    if index_existed:
+        try:
+            shutil.copyfile(index_path, backup_path)
+        except OSError as error:
+            print(
+                f"git-create-empty: could not back up the index: {error}",
+                file=sys.stderr,
+            )
+            return 1
+
+    removed = _remove_tracked_files(root, tracked_paths)
+    if removed is not None:
+        message = (
+            "git-create-empty: could not remove a tracked file: "
+            f"{removed}; the branch and index were not changed, but files "
+            "already removed cannot be restored"
+        )
+        backup_error = _remove_backup(backup_path, index_existed)
+        if backup_error is not None:
+            message += f"; could not remove the temporary index backup: {backup_error}"
+        print(message, file=sys.stderr)
+        return 1
+
+    if args.force:
+        cleaned = git_capture(["clean", "-ffdxq"], cwd=root)
+        if cleaned.returncode != 0:
+            message = cleaned.stderr.rstrip("\n")
+            message = (
+                "git-create-empty: could not remove untracked and ignored files: "
+                f"{message}; the branch and index were not changed, but files "
+                "already removed cannot be restored"
+            )
+            backup_error = _remove_backup(backup_path, index_existed)
+            if backup_error is not None:
+                message += (
+                    f"; could not remove the temporary index backup: {backup_error}"
+                )
+            print(message, file=sys.stderr)
+            return 1
+
+    if index_existed:
+        try:
+            index_path.unlink()
+        except OSError as error:
+            message = f"git-create-empty: could not remove the index: {error}"
+            backup_error = _remove_backup(backup_path, index_existed)
+            if backup_error is not None:
+                message += (
+                    f"; could not remove the temporary index backup: {backup_error}"
+                )
+            print(message, file=sys.stderr)
+            return 1
 
     switched = git_capture(
         ["symbolic-ref", "HEAD", f"refs/heads/{branch}"],
         cwd=root,
     )
     if switched.returncode != 0:
+        restored = _restore_index(index_path, backup_path) if index_existed else None
         message = switched.stderr.rstrip("\n")
+        if restored is not None:
+            message = (
+                f"{message}; could not restore the index: {restored}. "
+                "Files already removed cannot be restored"
+            )
+        elif index_existed:
+            backup_error = _remove_backup(backup_path, index_existed)
+            if backup_error is not None:
+                message += (
+                    f"; could not remove the temporary index backup: {backup_error}"
+                )
         print(f"git-create-empty: {message}", file=sys.stderr)
         return 1
 
-    try:
-        Path(index_text).unlink(missing_ok=True)
-    except OSError as error:
-        print(
-            f"git-create-empty: could not remove the index: {error}",
-            file=sys.stderr,
-        )
-        return 1
-
-    cleaned = git_capture(["clean", "-ffdxq"], cwd=root)
-    if cleaned.returncode != 0:
-        message = cleaned.stderr.rstrip("\n")
-        print(f"git-create-empty: {message}", file=sys.stderr)
-        return 1
+    if index_existed:
+        try:
+            backup_path.unlink()
+        except OSError as error:
+            print(
+                "git-create-empty: created the branch, but could not remove the "
+                f"temporary index backup: {error}",
+                file=sys.stderr,
+            )
+            return 1
 
     return 0
 
