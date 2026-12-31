@@ -39,6 +39,7 @@ Keys:
     ]       next commit             [  previous commit
     e       edit the displayed commit's tree with git edit
     E       edit the displayed commit's index with git edit
+    f       pick changed files with fzf and edit only those with git edit
     a       amend the displayed commit into its parent, approve the result,
             and move to the next commit
     A       absorb the prior commit into the displayed one, approve the result,
@@ -87,6 +88,7 @@ p       push the oldest run of approved commits
 ]       next commit                [  previous commit
 e       edit the displayed commit's tree with git edit
 E       edit the displayed commit's index with git edit
+f       pick the displayed commit's changed files with fzf and edit only them
 a       amend the displayed commit into its parent, approve the result,
         and move to the next commit
 A       absorb the prior commit into the displayed one, approve the result,
@@ -102,7 +104,8 @@ def key_legend():
     """Return the compact key footer shown under the displayed commit."""
     return (
         " [y]approve   [u]napprove   [p]ush approved   [i] rebase\n"
-        " [e]dit tree   [E]dit index   [d]rop   [a]mend   [A]bsorb"
+        " [e]dit tree   [E]dit index   [f] edit files   [d]rop   [a]mend"
+        "   [A]bsorb"
         "   [o] OpenCode"
         "   [c] Copilot   [ ] commit   [?] help   [q]uit"
     )
@@ -348,12 +351,17 @@ def sequence_editor(root):
     return "vi"
 
 
-def edit_commit(root, sha, preserve_tree=False):
+def edit_commit(root, sha, preserve_tree=False, select=False, paths=None):
     """Run git edit for *sha*."""
     args = ["git", "edit"]
     if preserve_tree:
         args.append("--preserve-tree")
+    if select:
+        args.append("--select")
     args.append(sha)
+    if paths:
+        args.append("--")
+        args.extend(paths)
     return subprocess.call(args, cwd=root)
 
 
@@ -1152,6 +1160,7 @@ class PendingStart:
     touching: list[str]
     assistant: str | None = None
     edit_index: bool = False
+    edit_select: bool = False
 
 
 @dataclass
@@ -1258,6 +1267,8 @@ class Reviewer:
                 action = "start the assistant"
             elif pending.edit_index:
                 action = "edit the index"
+            elif pending.edit_select:
+                action = "pick files and edit them"
             else:
                 action = "edit the tree"
             return (
@@ -1438,7 +1449,7 @@ class Reviewer:
         return True
 
     def edit_current(
-        self, edit_index=False, *, key=None, confirmed=False
+        self, edit_index=False, select=False, *, key=None, confirmed=False
     ):
         """Edit the displayed commit with git edit."""
         try:
@@ -1465,6 +1476,7 @@ class Reviewer:
                         "edit",
                         touching,
                         edit_index=edit_index,
+                        edit_select=select,
                     )
                     return True
 
@@ -1475,6 +1487,8 @@ class Reviewer:
                 self.current,
                 preserve_tree=True,
             )
+        elif select:
+            result = edit_commit(self.root, self.current, select=True)
         else:
             result = edit_commit(self.root, self.current)
         if result != 0:
@@ -1734,6 +1748,7 @@ class Reviewer:
                     else:
                         self.edit_current(
                             edit_index=pending.edit_index,
+                            select=pending.edit_select,
                             key=pending.key,
                             confirmed=True,
                         )
@@ -1794,6 +1809,8 @@ class Reviewer:
                 redraw = self.edit_current(key="e")
             elif key == "E":
                 redraw = self.edit_current(edit_index=True, key="E")
+            elif key == "f":
+                redraw = self.edit_current(select=True, key="f")
             elif key == "a":
                 last = self.index + 1 == len(self.commits)
                 redraw = self.fold_current("amend")

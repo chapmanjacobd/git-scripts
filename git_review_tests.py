@@ -12,6 +12,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+
 from conftest import GitRepo
 
 
@@ -695,6 +696,26 @@ def test_E_edits_the_displayed_commit_index(
     assert "[A]bsorb" in gr.key_legend()
 
 
+def test_f_edits_only_files_picked_with_fzf(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """f invokes git edit's --select mode for the displayed commit."""
+    pushed_base(git_repo, tmp_path)
+    sha = git_repo.commit_file("file.txt", "one\n", "change the file")
+    calls: list[tuple[str, bool]] = []
+
+    def fake_edit(root, commit, preserve_tree=False, select=False):
+        calls.append((commit, select))
+        return 0
+
+    monkeypatch.setattr(gr, "edit_commit", fake_edit)
+
+    assert review(gr, monkeypatch, "f\nq\n") == 0
+
+    assert calls == [(sha, True)]
+    assert "[f] edit files" in gr.key_legend()
+
+
 @pytest.mark.parametrize(
     ("key", "edit_index"), [("e", False), ("E", True)], ids=["tree", "index"]
 )
@@ -729,6 +750,37 @@ def test_edit_warns_when_later_commits_touch_the_same_lines(
     assert review(gr, monkeypatch, f"{key}\n{key}\nq\n") == 0
 
     assert calls == [(sha, edit_index)]
+
+
+def test_f_warns_when_later_commits_touch_the_same_lines(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Selective file edits also confirm when later commits touch the lines."""
+    lines_repo(git_repo, tmp_path, target_line=2, later_line=6)
+    sha = git_repo.output("rev-parse", "HEAD^")
+    calls: list[tuple[str, bool]] = []
+
+    def fake_edit(root, commit, preserve_tree=False, select=False):
+        calls.append((commit, select))
+        return 0
+
+    monkeypatch.setattr(gr, "edit_commit", fake_edit)
+
+    assert review(gr, monkeypatch, "f\nq\n") == 0
+
+    out = capsys.readouterr().out
+    assert "touch this commit's lines" in out
+    assert "press f again" in out
+    assert "edit cancelled" in out
+    assert calls == []
+
+    assert review(gr, monkeypatch, "f\nf\nq\n") == 0
+
+    assert calls == [(sha, True)]
 
 
 @pytest.mark.parametrize("staged", [False, True], ids=["unstaged", "staged"])
