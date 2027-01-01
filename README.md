@@ -2,7 +2,7 @@
 
 Small Git workflow commands for reviewing, fixing, inspecting, and rearranging history.
 
-The project contains 120 executable `git-*` commands, 7 shared Python helper modules, and the self-contained test suite.
+The project contains 120 executable `git-*` commands, 8 shared Python helper modules, and the self-contained test suite.
 
 Project home: <https://github.com/chapmanjacobd/git-scripts>
 

@@ -1552,6 +1552,101 @@ def test_ctrl_c_keeps_the_approvals_made_so_far(
     assert remote_subjects(remote, base) == ["A"]
 
 
+def test_r_folds_later_removal_hunks_into_the_target(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """r removes a later deletion hunk and drops the removal commit."""
+    pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("f.txt", "one\nadded\nkeep\n", "target")
+    git_repo.commit_file("f.txt", "one\nkeep\n", "remove added")
+    base = git_repo.rev_parse("HEAD^^")
+    original_tree = git_repo.rev_parse("HEAD^{tree}")
+
+    assert review(gr, monkeypatch, "r\ny\nq\n") == 0
+
+    out = capsys.readouterr().out
+    assert "fold removal hunks" in out
+    assert "remove added" in out
+    assert "drop (removals folded)" in out
+    assert git_repo.output("log", "--reverse", "--format=%s", f"{base}..HEAD") == "target"
+    assert git_repo.file("f.txt").read_text() == "one\nkeep\n"
+    assert git_repo.rev_parse("HEAD^{tree}") == original_tree
+    assert git_repo.output("status", "--porcelain", "--untracked-files=no") == ""
+    git_repo.assert_no_transient_state()
+
+
+def test_r_preview_can_cancel_without_changing_history(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The removal-fold preview waits for confirmation before rewriting."""
+    pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("f.txt", "one\nadded\nkeep\n", "target")
+    git_repo.commit_file("f.txt", "one\nkeep\n", "remove added")
+    original_head = git_repo.rev_parse("HEAD")
+
+    assert review(gr, monkeypatch, "r\nn\nq\n") == 0
+
+    out = capsys.readouterr().out
+    assert "fold removal hunks" in out
+    assert "fold cancelled" in out
+    assert git_repo.rev_parse("HEAD") == original_head
+
+
+def test_r_reports_when_there_are_no_removals_to_fold(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """r does nothing when later commits do not delete the target's lines."""
+    lines_repo(git_repo, tmp_path, target_line=2, later_line=6)
+    original_head = git_repo.rev_parse("HEAD")
+
+    assert review(gr, monkeypatch, "r\nq\n") == 0
+
+    assert "no later removal hunks fold into this commit" in capsys.readouterr().out
+    assert git_repo.rev_parse("HEAD") == original_head
+
+
+def test_touching_warning_prompt_offers_r_to_fold_removals(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Pressing e warns that r can fold a later removal instead of editing."""
+    lines_base(git_repo, tmp_path)
+    replace_line(git_repo.file("lines.txt"), 2, "line02 target")
+    git_repo.run_git("add", "--", "lines.txt")
+    git_repo.run_git("commit", "-m", "target")
+    git_repo.file("lines.txt").write_text(
+        lines_text().replace("line02\n", "")
+    )
+    git_repo.run_git("add", "--", "lines.txt")
+    git_repo.run_git("commit", "-m", "remove target line")
+    base = git_repo.rev_parse("HEAD^^")
+    original_tree = git_repo.rev_parse("HEAD^{tree}")
+
+    assert review(gr, monkeypatch, "e\nr\ny\nq\n") == 0
+
+    out = capsys.readouterr().out
+    assert "touch this commit's lines" in out
+    assert "press r to fold later removal hunks" in out
+    assert git_repo.output("log", "--reverse", "--format=%s", f"{base}..HEAD") == "target"
+    assert "line02 target" not in git_repo.file("lines.txt").read_text()
+    assert git_repo.rev_parse("HEAD^{tree}") == original_tree
+
+
 def test_s_squashes_overlapping_hunks_into_the_target(
     gr,
     git_repo: GitRepo,

@@ -23,21 +23,24 @@ HEAD tree as before, so the working tree content does not change.
 from __future__ import annotations
 
 import argparse
-import difflib
 import logging
 import os
-import re
-import shlex
 import subprocess
 import sys
-import tempfile
-import time
-from collections import defaultdict
 from collections.abc import Sequence
-from contextlib import contextmanager
-from dataclasses import dataclass, field
 
 from git_io import configure_stdio
+from git_squash import (
+    SquashError,
+    build_new_history,
+    build_plan,
+    default_base,
+    git,
+    print_plan,
+    resolve,
+    set_root,
+    unique_branch_name,
+)
 
 configure_stdio()
 
@@ -45,9 +48,6 @@ PROG = "git squash-removals"
 LOG = logging.getLogger("git-squash-removals")
 BACKUP_PREFIX = "backup/squash-removals"
 SHORT_SHA_LEN = 7
-HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
-IDENTITY_RE = re.compile(r"^(.*) <([^>]*)> (-?\d+ [+-]\d{4})$")
-BLAME_RE = re.compile(r"^([0-9a-f]{40}) (\d+) (\d+)(?: \d+)?$")
 OPERATION_MARKERS = (
     "MERGE_HEAD",
     "CHERRY_PICK_HEAD",
@@ -56,267 +56,10 @@ OPERATION_MARKERS = (
     "rebase-apply",
     "sequencer",
 )
-REPO_ROOT: str | None = None
-
-
-class RemovalError(RuntimeError):
-    """Raised when a safe rewrite cannot be completed."""
-
-
-@dataclass(frozen=True)
-class Commit:
-    """The parts of a commit needed for reporting and rewriting."""
-
-    sha: str
-    tree: str
-    parent: str | None
-    author_name: str
-    author_email: str
-    author_date: str
-    committer_name: str
-    committer_email: str
-    committer_date: str
-    message: str
-    signed: bool
-
-    @property
-    def short(self) -> str:
-        """Return the abbreviated commit SHA."""
-        return self.sha[:SHORT_SHA_LEN]
-
-    @property
-    def subject(self) -> str:
-        """Return the first line of the commit message."""
-        return self.message.splitlines()[0] if self.message else ""
-
-
-@dataclass
-class DiffHunk:
-    """One hunk from a commit diff."""
-
-    header: str
-    body: str
-    old_start: int
-    old_len: int
-    new_start: int
-    new_len: int
-    deleted_lines: list[int] = field(default_factory=list)
-    has_additions: bool = False
-    folded: bool = False
-
-    @property
-    def text(self) -> str:
-        """Return the hunk as a patch fragment."""
-        return self.header + self.body
-
-    @property
-    def is_pure_removal(self) -> bool:
-        """Return whether this hunk only deletes lines."""
-        return bool(self.deleted_lines) and not self.has_additions
-
-    @property
-    def display_header(self) -> str:
-        """Return the hunk header without its trailing newline."""
-        return self.header.rstrip("\n")
-
-
-@dataclass
-class FileDiff:
-    """One file patch from a commit diff."""
-
-    path: str
-    header: str
-    raw: str
-    hunks: list[DiffHunk]
-    restricted: bool
-    new_file: bool
-    deleted_file: bool
-    binary: bool
-    folded: bool = False
-
-    @property
-    def old_blob(self) -> str:
-        """Return the old blob SHA from the file header, if present."""
-        return self._blob(0)
-
-    @property
-    def new_blob(self) -> str:
-        """Return the new blob SHA from the file header, if present."""
-        return self._blob(1)
-
-    def _blob(self, index: int) -> str:
-        for line in self.header.splitlines():
-            if line.startswith("index "):
-                value = line.split()[1]
-                parts = value.split("..")
-                if len(parts) == 2 and index < 2:
-                    return parts[index]
-        return ""
-
-
-@dataclass
-class CommitDiff:
-    """A commit and its parsed file patches."""
-
-    commit: Commit
-    files: list[FileDiff]
-
-
-@dataclass
-class Fold:
-    """A removal folded into an earlier commit."""
-
-    kind: str
-    source: Commit
-    owner: Commit
-    path: str
-    file_diff: FileDiff | None = None
-    hunk: DiffHunk | None = None
-    owner_lines: list[int] = field(default_factory=list)
-    rewritten: list[Commit] = field(default_factory=list)
-
-    @property
-    def deleted_count(self) -> int:
-        """Return the number of deleted lines covered by this fold."""
-        if self.hunk is None:
-            return 0
-        return len(self.hunk.deleted_lines)
-
-
-@dataclass
-class Skip:
-    """A removal hunk that cannot be folded automatically."""
-
-    source: Commit
-    path: str
-    header: str
-    reason: str
-
-
-@dataclass
-class Plan:
-    """The complete analysis and rewrite plan."""
-
-    base: Commit
-    head: Commit
-    commits: list[Commit]
-    diffs: dict[str, CommitDiff]
-    folds: list[Fold]
-    skipped: list[Skip]
-    folds_by_owner: dict[str, list[Fold]]
-
-
-def git(
-    args: Sequence[str],
-    *,
-    input_text: str | None = None,
-    env: dict[str, str] | None = None,
-    check: bool = True,
-) -> subprocess.CompletedProcess[str]:
-    """Run a git command in the repository and capture its output."""
-    command = ["git", *args]
-    LOG.debug("$ %s", shlex.join(command))
-    result = subprocess.run(
-        command,
-        cwd=REPO_ROOT,
-        input=input_text,
-        text=True,
-        encoding="utf-8",
-        errors="surrogateescape",
-        capture_output=True,
-        env=env,
-        check=False,
-    )
-    if check and result.returncode != 0:
-        detail = (result.stderr or "").strip() or f"{shlex.join(command)} failed"
-        raise RemovalError(detail)
-    return result
-
-
-def resolve(revision: str) -> str:
-    """Resolve *revision* to a full commit SHA."""
-    result = git(
-        ["rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}"],
-        check=False,
-    )
-    if result.returncode != 0:
-        raise RemovalError(f"not a commit: {revision}")
-    return result.stdout.strip()
-
-
-def tree_of(revision: str) -> str:
-    """Return the tree SHA recorded by *revision*."""
-    return git(["rev-parse", f"{revision}^{{tree}}"]).stdout.strip()
-
-
-def parse_identity(line: str, role: str) -> tuple[str, str, str]:
-    """Split an author or committer line into name, email, and date."""
-    match = IDENTITY_RE.match(line)
-    if match is None:
-        raise RemovalError(f"cannot parse {role} line: {line!r}")
-    return match.group(1), match.group(2), match.group(3)
-
-
-def read_commit(revision: str) -> Commit:
-    """Read the metadata and single parent of *revision*."""
-    sha = resolve(revision)
-    raw = git(["cat-file", "commit", sha]).stdout
-    header, separator, message = raw.partition("\n\n")
-    if not separator:
-        raise RemovalError(f"commit {sha[:SHORT_SHA_LEN]} has no message separator")
-
-    tree = ""
-    parents: list[str] = []
-    author_line = ""
-    committer_line = ""
-    signed = False
-    for line in header.splitlines():
-        if line.startswith("tree "):
-            tree = line[5:]
-        elif line.startswith("parent "):
-            parents.append(line[7:])
-        elif line.startswith("author "):
-            author_line = line[7:]
-        elif line.startswith("committer "):
-            committer_line = line[10:]
-        elif line.startswith("gpgsig"):
-            signed = True
-    if not tree or not author_line or not committer_line:
-        raise RemovalError("commit object is missing its tree, author, or committer")
-    if len(parents) > 1:
-        raise RemovalError(f"merge commit is not supported: {sha[:SHORT_SHA_LEN]}")
-
-    author_name, author_email, author_date = parse_identity(author_line, "author")
-    committer_name, committer_email, committer_date = parse_identity(committer_line, "committer")
-    return Commit(
-        sha=sha,
-        tree=tree,
-        parent=parents[0] if parents else None,
-        author_name=author_name,
-        author_email=author_email,
-        author_date=author_date,
-        committer_name=committer_name,
-        committer_email=committer_email,
-        committer_date=committer_date,
-        message=message,
-        signed=signed,
-    )
-
-
-def default_base() -> str:
-    """Return the upstream commit when no base was given."""
-    result = git(
-        ["rev-parse", "--verify", "--end-of-options", "@{upstream}^{commit}"],
-        check=False,
-    )
-    if result.returncode != 0:
-        raise RemovalError("no BASE given and the current branch has no upstream")
-    return result.stdout.strip()
 
 
 def ensure_repo() -> None:
     """Fail unless the current directory is inside a Git worktree."""
-    global REPO_ROOT
     result = subprocess.run(
         ["git", "rev-parse", "--show-toplevel"],
         text=True,
@@ -326,11 +69,11 @@ def ensure_repo() -> None:
         check=False,
     )
     if result.returncode != 0 or not result.stdout.strip():
-        raise RemovalError("not inside a Git worktree")
-    REPO_ROOT = result.stdout.strip()
+        raise SquashError("not inside a Git worktree")
+    set_root(result.stdout.strip())
     check = git(["rev-parse", "--is-inside-work-tree"], check=False)
     if check.returncode != 0 or check.stdout.strip() != "true":
-        raise RemovalError("not inside a Git worktree")
+        raise SquashError("not inside a Git worktree")
 
 
 def in_progress_operation() -> str | None:
@@ -346,639 +89,32 @@ def ensure_clean() -> None:
     """Fail if a rewrite is in progress or tracked files have changes."""
     marker = in_progress_operation()
     if marker is not None:
-        raise RemovalError(f"{marker} is in progress; finish it before rewriting history")
+        raise SquashError(f"{marker} is in progress; finish it before rewriting history")
     status = git(["status", "--porcelain", "--untracked-files=no"]).stdout
     if status.strip():
-        raise RemovalError("worktree has staged or unstaged changes; commit or stash them first")
+        raise SquashError("worktree has staged or unstaged changes; commit or stash them first")
 
 
-def parse_diff_path(line: str) -> str:
-    """Return the path from a ---/+++ diff header."""
-    value = line.rstrip("\n")
-    if "\t" in value:
-        value = value.split("\t", 1)[0]
-    if value in ("/dev/null", "a/", "b/"):
-        return value
-    if value.startswith(("a/", "b/")):
-        return value[2:]
-    return value
-
-
-def parse_diff_hunks(text: str) -> list[FileDiff]:
-    """Split a full Git diff into per-file patches and hunks."""
-    lines = text.splitlines(keepends=True)
-    starts = [index for index, line in enumerate(lines) if line.startswith("diff --git ")]
-    starts.append(len(lines))
-    files: list[FileDiff] = []
-    for position in range(len(starts) - 1):
-        block = lines[starts[position] : starts[position + 1]]
-        raw = "".join(block)
-        old_path = None
-        new_path = None
-        hunk_starts: list[int] = []
-        for index, line in enumerate(block):
-            if line.startswith("--- "):
-                old_path = parse_diff_path(line[4:])
-            elif line.startswith("+++ "):
-                new_path = parse_diff_path(line[4:])
-            elif line.startswith("@@ "):
-                hunk_starts.append(index)
-        path = new_path if new_path not in (None, "/dev/null") else old_path
-        if not path or path in ("a/", "b/"):
-            continue
-        binary = any("Binary files " in line or "GIT binary patch" in line for line in block)
-        new_file = any(line.startswith("new file mode ") for line in block)
-        deleted_file = any(line.startswith("deleted file mode ") for line in block)
-        if not hunk_starts:
-            files.append(FileDiff(path, raw, raw, [], True, new_file, deleted_file, binary))
-            continue
-        header = "".join(block[: hunk_starts[0]])
-        hunks: list[DiffHunk] = []
-        for hunk_index, start in enumerate(hunk_starts):
-            end = hunk_starts[hunk_index + 1] if hunk_index + 1 < len(hunk_starts) else len(block)
-            hunk_block = block[start:end]
-            match = HUNK_RE.match(hunk_block[0].rstrip("\n"))
-            if match is None:
-                continue
-            body = "".join(hunk_block[1:])
-            old_start = int(match.group(1))
-            old_len = int(match.group(2)) if match.group(2) is not None else 1
-            new_start = int(match.group(3))
-            new_len = int(match.group(4)) if match.group(4) is not None else 1
-            old_line = old_start
-            deleted_lines: list[int] = []
-            has_additions = False
-            for body_line in body.splitlines(keepends=True):
-                if body_line.startswith(" "):
-                    old_line += 1
-                elif body_line.startswith("-"):
-                    deleted_lines.append(old_line)
-                    old_line += 1
-                elif body_line.startswith("+"):
-                    has_additions = True
-            hunks.append(
-                DiffHunk(
-                    hunk_block[0],
-                    body,
-                    old_start,
-                    old_len,
-                    new_start,
-                    new_len,
-                    deleted_lines,
-                    has_additions,
-                )
-            )
-        files.append(
-            FileDiff(
-                path,
-                header,
-                raw,
-                hunks,
-                binary or new_file or deleted_file,
-                new_file,
-                deleted_file,
-                binary,
-            )
-        )
-    return files
-
-
-def commit_diff(commit: Commit) -> CommitDiff:
-    """Parse the diff introduced by *commit*."""
-    if commit.parent is None:
-        raise RemovalError(f"root commit is not supported: {commit.short}")
-    result = git(
-        [
-            "diff",
-            "--unified=3",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-renames",
-            "--binary",
-            "--full-index",
-            commit.parent,
-            commit.sha,
-        ]
-    )
-    return CommitDiff(commit, parse_diff_hunks(result.stdout))
-
-
-def tree_has_path(tree: str, path: str) -> bool:
-    """Return whether *tree* contains *path*."""
-    result = git(["ls-tree", "-z", tree, "--", path], check=False)
-    return result.returncode == 0 and bool(result.stdout.strip("\0"))
-
-
-def blame_lines(revision: str, path: str, line_numbers: Sequence[int]) -> list[tuple[str, int]]:
-    """Return (blame commit, original line number) for each requested line."""
-    wanted = sorted(set(line_numbers))
-    if not wanted:
-        return []
-    result_by_line: dict[int, tuple[str, int]] = {}
-    runs: list[tuple[int, int]] = []
-    start = previous = wanted[0]
-    for number in wanted[1:]:
-        if number == previous + 1:
-            previous = number
-            continue
-        runs.append((start, previous))
-        start = previous = number
-    runs.append((start, previous))
-
-    for run_start, run_end in runs:
-        result = git(
-            [
-                "blame",
-                "--line-porcelain",
-                "-L",
-                f"{run_start},{run_end}",
-                revision,
-                "--",
-                path,
-            ]
-        )
-        for line in result.stdout.splitlines():
-            match = BLAME_RE.match(line)
-            if match is not None:
-                result_by_line[int(match.group(3))] = (
-                    match.group(1),
-                    int(match.group(2)),
-                )
-    missing = [number for number in wanted if number not in result_by_line]
-    if missing:
-        raise RemovalError(f"cannot blame {path} lines {missing} at {revision[:SHORT_SHA_LEN]}")
-    return [result_by_line[number] for number in wanted]
-
-
-def analysis_commits(base: Commit, head: Commit) -> list[Commit]:
-    """Return the linear commits in base..head, oldest first."""
-    ancestor = git(["merge-base", "--is-ancestor", base.sha, head.sha], check=False)
-    if ancestor.returncode != 0:
-        raise RemovalError(f"{base.short} is not an ancestor of {head.short}")
-    linear = git(["rev-list", "--reverse", "--first-parent", f"{base.sha}..{head.sha}"]).stdout.split()
-    all_commits = git(["rev-list", "--reverse", f"{base.sha}..{head.sha}"]).stdout.split()
-    if linear != all_commits:
-        raise RemovalError("cannot rewrite across merge commits")
-    commits: list[Commit] = []
-    for sha in linear:
-        commit = read_commit(sha)
-        if commit.parent is None:
-            raise RemovalError(f"root commit is not supported: {commit.short}")
-        commits.append(commit)
-    return commits
-
-
-def build_plan(base_revision: str) -> Plan:
-    """Analyze the range and choose removal hunks to fold."""
-    base = read_commit(base_revision)
-    head = read_commit("HEAD")
-    commits = analysis_commits(base, head)
-    if not commits:
-        return Plan(base, head, commits, {}, [], [], {})
-
-    diffs = {commit.sha: commit_diff(commit) for commit in commits}
-    index_by_sha = {commit.sha: index for index, commit in enumerate(commits)}
-    folds: list[Fold] = []
-    skipped: list[Skip] = []
-
-    # First fold whole-file deletions. A file created and later deleted inside
-    # the range can disappear from every commit that touched it before deletion.
-    path_history: dict[str, list[tuple[Commit, FileDiff]]] = defaultdict(list)
-    for commit in commits:
-        current = diffs[commit.sha]
-        for file_diff in current.files:
-            if file_diff.deleted_file and not file_diff.binary:
-                path = file_diff.path
-                history = path_history[path]
-                start_index = None
-                for history_index in range(len(history) - 1, -1, -1):
-                    candidate_diff = history[history_index][1]
-                    if candidate_diff.deleted_file:
-                        break
-                    if candidate_diff.new_file:
-                        start_index = history_index
-                        break
-                if start_index is not None:
-                    segment = history[start_index:]
-                    if all(not fd.folded for _candidate, fd in segment):
-                        for _candidate, fd in segment:
-                            fd.folded = True
-                        file_diff.folded = True
-                        folds.append(
-                            Fold(
-                                "file",
-                                commit,
-                                segment[0][0],
-                                path,
-                                file_diff=file_diff,
-                                rewritten=[candidate for candidate, _fd in segment],
-                            )
-                        )
-                        continue
-                if tree_has_path(base.tree, path):
-                    skipped.append(
-                        Skip(commit, path, "deleted file", "file existed before the base commit")
-                    )
-                else:
-                    skipped.append(
-                        Skip(
-                            commit,
-                            path,
-                            "deleted file",
-                            "file was not created inside the commit range",
-                        )
-                    )
-        for file_diff in current.files:
-            path_history[file_diff.path].append((commit, file_diff))
-
-    # Then fold deletion-only hunks whose deleted lines all blame to one
-    # earlier commit in the range.
-    for commit in commits:
-        current = diffs[commit.sha]
-        for file_diff in current.files:
-            if file_diff.folded or file_diff.restricted:
-                continue
-            for hunk in file_diff.hunks:
-                if hunk.folded or not hunk.is_pure_removal:
-                    continue
-                blamed = blame_lines(commit.parent or "", file_diff.path, hunk.deleted_lines)
-                unique = list(dict.fromkeys(sha for sha, _orig in blamed))
-                if len(unique) != 1:
-                    skipped.append(
-                        Skip(
-                            commit,
-                            file_diff.path,
-                            hunk.display_header,
-                            f"deleted lines come from {len(unique)} different commits",
-                        )
-                    )
-                    continue
-                owner = commits[index_by_sha[unique[0]]] if unique[0] in index_by_sha else None
-                if owner is None or index_by_sha[owner.sha] >= index_by_sha[commit.sha]:
-                    skipped.append(
-                        Skip(
-                            commit,
-                            file_diff.path,
-                            hunk.display_header,
-                            "deleted lines were introduced before the base commit",
-                        )
-                    )
-                    continue
-                hunk.folded = True
-                folds.append(
-                    Fold(
-                        "hunk",
-                        commit,
-                        owner,
-                        file_diff.path,
-                        file_diff=file_diff,
-                        hunk=hunk,
-                        owner_lines=sorted({orig for _sha, orig in blamed}),
-                    )
-                )
-
-    folds_by_owner: dict[str, list[Fold]] = defaultdict(list)
-    for fold in folds:
-        if fold.kind == "hunk":
-            folds_by_owner[fold.owner.sha].append(fold)
-    return Plan(base, head, commits, diffs, folds, skipped, folds_by_owner)
-
-
-def print_plan(plan: Plan, *, verbose: int = 0) -> None:
-    """Print the report and proposed rewrite."""
-    if not plan.folds:
-        print("No later removal hunks to fold.")
-        if plan.skipped:
-            print()
-            print(f"Skipped removal hunks ({len(plan.skipped)}):")
-            for skip in plan.skipped:
-                print(f"  {skip.source.short} {skip.path} {skip.header}: {skip.reason}")
-        return
-
-    print(f"Removal hunks ({len(plan.folds)}):")
-    for index, fold in enumerate(plan.folds, start=1):
-        if fold.kind == "file":
-            print(
-                f"  r{index}  {fold.source.short} {fold.source.subject}"
-                f" -> {fold.owner.short} {fold.owner.subject}"
-            )
-            print(
-                f"      delete {fold.path} (rewrites {len(fold.rewritten)} earlier commit(s))"
-            )
-            continue
-        print(
-            f"  r{index}  {fold.source.short} {fold.source.subject}"
-            f" -> {fold.owner.short} {fold.owner.subject}"
-        )
-        print(
-            f"      {fold.path} {fold.hunk.display_header if fold.hunk else ''}"
-            f"  ({fold.deleted_count} line(s))"
-        )
-        if verbose:
-            for line in (fold.hunk.body if fold.hunk else "").splitlines():
-                if line.startswith("-"):
-                    print(f"          {line}")
-
-    if plan.skipped:
-        print()
-        print(f"Skipped removal hunks ({len(plan.skipped)}):")
-        for skip in plan.skipped:
-            print(f"  {skip.source.short} {skip.path} {skip.header}: {skip.reason}")
-
-    print()
-    owner_count = len({fold.owner.sha for fold in plan.folds if fold.kind == "hunk"})
-    source_count = len({fold.source.sha for fold in plan.folds})
-    print(
-        f"{len(plan.folds)} removal hunk(s) from {source_count} commit(s)"
-        f" across {owner_count} earlier commit(s)."
-    )
-
-
-@contextmanager
-def temporary_index():
-    """Yield an environment pointing Git at a disposable index file."""
-    handle, name = tempfile.mkstemp(prefix="squash-removals-index-")
-    os.close(handle)
-    os.unlink(name)
-    env = os.environ.copy()
-    env["GIT_INDEX_FILE"] = name
-    try:
-        yield env
-    finally:
-        try:
-            os.unlink(name)
-        except FileNotFoundError:
-            pass
-
-
-def read_tree_into_index(tree: str, env: dict[str, str]) -> None:
-    """Load *tree* into the temporary index."""
-    result = git(["read-tree", tree], env=env)
-    if result.returncode != 0:
-        raise RemovalError(result.stderr.strip() or "could not read a tree into the index")
-
-
-def write_index_tree(env: dict[str, str]) -> str:
-    """Write the temporary index as a tree object."""
-    result = git(["write-tree"], env=env)
-    if result.returncode != 0:
-        raise RemovalError(result.stderr.strip() or "could not write a tree")
-    return result.stdout.strip()
-
-
-def index_entry(path: str, env: dict[str, str]) -> tuple[str, str] | None:
-    """Return the mode and blob SHA of *path* in the temporary index."""
-    result = git(["ls-files", "-s", "-z", "--", path], env=env, check=False)
-    if result.returncode != 0 or not result.stdout:
-        return None
-    entry = result.stdout.split("\0", 1)[0]
-    meta, _, name = entry.partition("\t")
-    if name != path:
-        return None
-    parts = meta.split()
-    if len(parts) != 3:
-        return None
-    return parts[0], parts[1]
-
-
-def remove_index_lines(
-    owner: Commit,
-    path: str,
-    owner_lines: Sequence[int],
-    env: dict[str, str],
-) -> None:
-    """Remove the given 1-based lines in *owner*'s version from the index file."""
-    entry = index_entry(path, env)
-    if entry is None:
-        raise RemovalError(f"cannot remove lines from missing file {path}")
-    mode, blob = entry
-    original_content = git(["show", f"{owner.sha}:{path}"]).stdout
-    current_content = git(["cat-file", "blob", blob]).stdout
-    original_lines = original_content.splitlines(keepends=True)
-    current_lines = current_content.splitlines(keepends=True)
-    matcher = difflib.SequenceMatcher(None, original_lines, current_lines, autojunk=False)
-    mapping: dict[int, int] = {}
-    for tag, old_start, old_end, new_start, _new_end in matcher.get_opcodes():
-        if tag != "equal":
-            continue
-        for offset in range(old_end - old_start):
-            mapping[old_start + offset] = new_start + offset
-    targets: set[int] = set()
-    for line_number in owner_lines:
-        index = mapping.get(line_number - 1)
-        if index is None:
-            raise RemovalError(
-                f"cannot locate line {line_number} of {path} in {owner.short} after replay"
-            )
-        targets.add(index)
-    new_content = "".join(
-        line for index, line in enumerate(current_lines) if index not in targets
-    )
-    new_blob = git(["hash-object", "-w", "--stdin"], input_text=new_content).stdout.strip()
-    git(["update-index", "--cacheinfo", f"{mode},{new_blob},{path}"], env=env)
-
-
-def tree_entry(revision: str, path: str) -> tuple[str, str] | None:
-    """Return the mode and blob SHA of *path* at *revision*, or None."""
-    result = git(["ls-tree", revision, "--", path], check=False)
-    if result.returncode != 0 or not result.stdout.strip():
-        return None
-    first = result.stdout.splitlines()[0]
-    left, _, _ = first.partition("\t")
-    parts = left.split()
-    if len(parts) != 3:
-        return None
-    return parts[0], parts[2]
-
-
-def update_index_entry(path: str, mode: str, blob: str, env: dict[str, str]) -> None:
-    """Set *path* in the temporary index to *mode* and *blob*."""
-    result = git(["update-index", "--add", "--cacheinfo", f"{mode},{blob},{path}"], env=env)
-    if result.returncode != 0:
-        raise RemovalError(result.stderr.strip() or f"could not update {path} in the index")
-
-
-def apply_restricted_file(commit: Commit, file_diff: FileDiff, env: dict[str, str]) -> None:
-    """Apply a binary, new, deleted, or mode-only file change directly."""
-    path = file_diff.path
-    if file_diff.deleted_file:
-        if index_entry(path, env) is not None:
-            result = git(["update-index", "--force-remove", "--", path], env=env)
-            if result.returncode != 0:
-                raise RemovalError(result.stderr.strip() or f"could not remove {path}")
-        return
-    entry = tree_entry(commit.sha, path)
-    if entry is None:
-        raise RemovalError(f"{commit.short} does not contain {path}")
-    mode, blob = entry
-    if not file_diff.new_file and not file_diff.binary:
-        current = index_entry(path, env)
-        if current is not None:
-            blob = current[1]
-    update_index_entry(path, mode, blob, env)
-
-
-def merge_text_file(commit: Commit, file_diff: FileDiff, env: dict[str, str]) -> None:
-    """Apply *commit*'s text changes to the current index file.
-
-    The current index file is an earlier version minus lines removed by folded
-    removals, so its content is a subsequence of the commit's original parent
-    file. Each change from original parent to original commit is mapped onto
-    the current lines and applied directly without patch context conflicts.
-    """
-    path = file_diff.path
-    current = index_entry(path, env)
-    if current is None:
-        raise RemovalError(f"missing {path} while replaying {commit.short}")
-    base_content = git(["show", f"{commit.parent}:{path}"]).stdout
-    theirs_content = git(["show", f"{commit.sha}:{path}"]).stdout
-    ours_content = git(["cat-file", "blob", current[1]]).stdout
-    base_lines = base_content.splitlines(keepends=True)
-    theirs_lines = theirs_content.splitlines(keepends=True)
-    ours_lines = ours_content.splitlines(keepends=True)
-
-    ours_matcher = difflib.SequenceMatcher(None, base_lines, ours_lines, autojunk=False)
-    kept: dict[int, int] = {}
-    for tag, old_start, old_end, new_start, _new_end in ours_matcher.get_opcodes():
-        if tag == "equal":
-            for offset in range(old_end - old_start):
-                kept[old_start + offset] = new_start + offset
-        elif tag == "insert":
-            raise RemovalError(
-                f"cannot replay {commit.short}: {path} gained unexpected lines"
-            )
-    boundary = [0] * (len(base_lines) + 1)
-    for index in range(len(base_lines)):
-        boundary[index + 1] = kept[index] + 1 if index in kept else boundary[index]
-
-    theirs_matcher = difflib.SequenceMatcher(None, base_lines, theirs_lines, autojunk=False)
-    changes: list[tuple[int, int, list[str]]] = []
-    for tag, base_start, base_end, new_start, new_end in theirs_matcher.get_opcodes():
-        if tag == "equal":
-            continue
-        replacement = theirs_lines[new_start:new_end]
-        missing = [index for index in range(base_start, base_end) if index not in kept]
-        if missing:
-            if not replacement and not any(index in kept for index in range(base_start, base_end)):
-                # A folded removal hunk: the lines are already absent.
-                continue
-            raise RemovalError(
-                f"cannot replay {commit.short}: {path} edits a line removed earlier"
-            )
-        changes.append(
-            (
-                boundary[base_start],
-                boundary[base_end],
-                replacement,
-            )
-        )
-
-    result = list(ours_lines)
-    for start, end, replacement in sorted(changes, key=lambda item: item[0], reverse=True):
-        result[start:end] = replacement
-    new_blob = git(
-        ["hash-object", "-w", "--stdin"], input_text="".join(result)
-    ).stdout.strip()
-    mode_entry = tree_entry(commit.sha, path)
-    mode = mode_entry[0] if mode_entry is not None else current[0]
-    update_index_entry(path, mode, new_blob, env)
-
-
-def create_commit(commit: Commit, tree: str, parent: str, *, sign_mode: str) -> str:
-    """Create a rewritten commit with *commit*'s metadata."""
-    args = ["commit-tree", tree, "-p", parent]
-    should_sign = sign_mode == "all" or (sign_mode == "auto" and commit.signed)
-    if should_sign:
-        args.append("-S")
-    env = os.environ.copy()
-    env.update(
-        {
-            "GIT_AUTHOR_NAME": commit.author_name,
-            "GIT_AUTHOR_EMAIL": commit.author_email,
-            "GIT_AUTHOR_DATE": commit.author_date,
-            "GIT_COMMITTER_NAME": commit.committer_name,
-            "GIT_COMMITTER_EMAIL": commit.committer_email,
-            "GIT_COMMITTER_DATE": commit.committer_date,
-        }
-    )
-    result = git(args, input_text=commit.message, env=env)
-    sha = result.stdout.strip()
-    if not sha:
-        raise RemovalError("git commit-tree produced no commit")
-    return sha
-
-
-def build_new_history(plan: Plan, *, sign_mode: str) -> str:
-    """Create the rewritten commits and verify the final tree."""
-    with temporary_index() as env:
-        read_tree_into_index(plan.base.tree, env)
-        previous_tree = plan.base.tree
-        previous_sha = plan.base.sha
-        for commit in plan.commits:
-            applied_any = False
-            for file_diff in plan.diffs[commit.sha].files:
-                if file_diff.folded:
-                    continue
-                if file_diff.restricted:
-                    apply_restricted_file(commit, file_diff, env)
-                else:
-                    merge_text_file(commit, file_diff, env)
-                applied_any = True
-            for fold in plan.folds_by_owner.get(commit.sha, []):
-                if fold.hunk is None:
-                    continue
-                remove_index_lines(commit, fold.path, fold.owner_lines, env)
-                applied_any = True
-            tree = write_index_tree(env)
-            if not applied_any or tree == previous_tree:
-                continue
-            previous_sha = create_commit(commit, tree, previous_sha, sign_mode=sign_mode)
-            previous_tree = tree
-
-    if previous_tree != plan.head.tree:
-        raise RemovalError("rewritten tree does not match the original HEAD tree")
-    return previous_sha
-
-
-def ref_exists(ref: str) -> bool:
-    """Return whether a fully qualified ref exists."""
-    result = git(["show-ref", "--verify", "--quiet", ref], check=False)
-    return result.returncode == 0
-
-
-def unique_branch_name(base: str, *, now: float | None = None) -> str:
-    """Return an unused branch name starting with *base*."""
-    if not ref_exists(f"refs/heads/{base}"):
-        return base
-    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
-    candidate = f"{base}-{stamp}"
-    suffix = 2
-    while ref_exists(f"refs/heads/{candidate}"):
-        candidate = f"{base}-{stamp}-{suffix}"
-        suffix += 1
-    return candidate
-
-
-def apply_plan(plan: Plan, *, backup: bool, sign_mode: str) -> tuple[str, str]:
+def apply_plan(plan, *, backup: bool, sign_mode: str) -> tuple[str, str]:
     """Rewrite HEAD according to *plan* and return (new_head, backup_branch)."""
     ensure_clean()
     original_head = resolve("HEAD")
     if original_head != plan.head.sha:
-        raise RemovalError("HEAD moved while the plan was being prepared")
-    new_head = build_new_history(plan, sign_mode=sign_mode)
-    if tree_of(new_head) != plan.head.tree:
-        raise RemovalError("rewritten tree does not match the original HEAD tree")
+        raise SquashError("HEAD moved while the plan was being prepared")
+    result = build_new_history(plan, sign_mode=sign_mode)
+    if result.tree != plan.head.tree:
+        raise SquashError("rewritten tree does not match the original HEAD tree")
     backup_name = ""
     if backup:
         backup_name = unique_branch_name(f"{BACKUP_PREFIX}-{plan.head.short}")
         git(["branch", backup_name, original_head])
-    result = git(
-        ["reset", "--hard", new_head],
+    reset = git(
+        ["reset", "--hard", result.new_head],
         env={**os.environ, "GIT_REFLOG_ACTION": f"{PROG}: fold removal hunks"},
     )
-    if result.returncode != 0:
-        raise RemovalError(result.stderr.strip() or "could not update HEAD")
-    return new_head, backup_name
+    if reset.returncode != 0:
+        raise SquashError(reset.stderr.strip() or "could not update HEAD")
+    return result.new_head, backup_name
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1063,7 +199,7 @@ def configure_logging(verbosity: int) -> None:
 def confirm() -> bool:
     """Ask before rewriting history."""
     if not sys.stdin.isatty():
-        raise RemovalError(
+        raise SquashError(
             "refusing to rewrite history without --yes when stdin is not a terminal"
         )
     try:
@@ -1107,7 +243,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             print(f"Undo: git reset --hard {old_head}")
         return 0
-    except (RemovalError, OSError) as exc:
+    except (SquashError, OSError) as exc:
         sys.stdout.flush()
         print(f"{PROG}: error: {exc}", file=sys.stderr)
         return 1

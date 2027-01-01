@@ -41,6 +41,7 @@ Keys:
     E       edit the displayed commit's index with git edit
     f       pick changed files with fzf and edit only those with git edit
     s       squash later commits' touching hunks into the displayed commit
+    r       fold later removal hunks into the displayed commit
     a       amend the displayed commit into its parent, approve the result,
             and move to the next commit
     A       absorb the prior commit into the displayed one, approve the result,
@@ -69,6 +70,7 @@ from pathlib import Path
 
 import git_state
 from git_io import configure_stdio
+from git_squash import SquashError, build_new_history, plan_owner_removals, set_root
 
 configure_stdio()
 
@@ -94,6 +96,7 @@ e       edit the displayed commit's tree with git edit
 E       edit the displayed commit's index with git edit
 f       pick the displayed commit's changed files with fzf and edit only them
 s       squash later commits' touching hunks into the displayed commit
+r       fold later removal hunks into the displayed commit
 a       amend the displayed commit into its parent, approve the result,
         and move to the next commit
 A       absorb the prior commit into the displayed one, approve the result,
@@ -110,7 +113,7 @@ def key_legend():
     return (
         " [y]approve   [u]napprove   [p]ush approved   [i] rebase\n"
         " [e]dit tree   [E]dit index   [f] edit files   [s]quash hunks"
-        "   [d]rop   [a]mend"
+        "   [r]emove hunks   [d]rop   [a]mend"
         "   [A]bsorb"
         "   [o] OpenCode"
         "   [c] Copilot   [ ] commit   [?] help   [q]uit"
@@ -1813,6 +1816,7 @@ class Reviewer:
                 + "\n"
                 + self.style.dim(
                     "press s to squash the touching hunks into this commit; "
+                    "press r to fold later removal hunks into this commit; "
                     f"press {pending.key} again to {action} anyway; "
                     "any other key cancels"
                 )
@@ -2041,6 +2045,80 @@ class Reviewer:
         self.notice(
             f"squashed {len(result.moved)} hunk(s) into "
             f"{short_sha(result.new_target)}: {self.subject(result.new_target)}"
+        )
+        return True
+
+    def fold_removals_current(self):
+        """Preview and fold later removal hunks into the displayed commit."""
+        sha = self.current
+        subject = self.subject(sha)
+        position = self.index
+        approved_subjects = {self.subject(commit) for commit in self.approved}
+        try:
+            set_root(self.root)
+            plan = plan_owner_removals(sha)
+            if not plan.folds:
+                self.notice("no later removal hunks fold into this commit")
+                return True
+            result = build_new_history(plan, sign_mode="none")
+        except (OSError, SquashError) as exc:
+            self.notice(f"cannot fold removals: {exc}")
+            return True
+
+        print(
+            self.style.marker(
+                f"fold removal hunks into {short_sha(sha)} {subject}"
+            )
+        )
+        for fold in plan.folds:
+            if fold.kind == "file":
+                print(
+                    self.style.marker(
+                        f"  from {short_sha(fold.source.sha)} "
+                        f"{fold.source.subject}: delete {fold.path}"
+                    )
+                )
+                continue
+            print(
+                self.style.marker(
+                    f"  from {short_sha(fold.source.sha)} "
+                    f"{fold.source.subject}"
+                )
+            )
+            print(f"    {fold.path} {fold.hunk.header.strip()}")
+            for line in fold.hunk.body.splitlines():
+                if line.startswith("-") and not line.startswith("---"):
+                    print(f"      {line}")
+        kept = sum(1 for outcome in result.outcomes if outcome.new_sha is not None)
+        print("  history:")
+        for outcome in result.outcomes:
+            if outcome.new_sha is None:
+                state = "drop (removals folded)"
+            else:
+                state = f"keep as {short_sha(outcome.new_sha)}"
+            print(
+                f"    {short_sha(outcome.commit.sha)} "
+                f"{outcome.commit.subject} -> {state}"
+            )
+        print(f"  history: {len(result.outcomes)} commit(s) -> {kept}")
+
+        key = read_key("apply these removals? [y/N] > ")
+        if key not in ("y", "Y"):
+            self.notice("fold cancelled")
+            return True
+        try:
+            warning = reset_to_head(self.root, result.new_head)
+        except ReviewError as exc:
+            self.notice(f"cannot fold removals: {exc}")
+            return True
+        self.refresh()
+        self.reconcile_approvals(approved_subjects)
+        self.index = min(position, max(len(self.commits) - 1, 0))
+        if warning:
+            self.notice(warning)
+        self.notice(
+            f"folded {len(plan.folds)} removal hunk(s) into "
+            f"{short_sha(sha)}: {subject}"
         )
         return True
 
@@ -2350,6 +2428,11 @@ class Reviewer:
                     self.squash_current()
                     redraw = True
                     continue
+                if key == "r":
+                    self.pending_start = None
+                    self.fold_removals_current()
+                    redraw = True
+                    continue
                 if key == pending.key:
                     self.pending_start = None
                     if pending.action == "assistant":
@@ -2424,6 +2507,8 @@ class Reviewer:
                 redraw = self.edit_current(select=True, key="f")
             elif key == "s":
                 redraw = self.squash_current()
+            elif key == "r":
+                redraw = self.fold_removals_current()
             elif key == "a":
                 last = self.index + 1 == len(self.commits)
                 redraw = self.fold_current("amend")
