@@ -143,7 +143,7 @@ def test_removals_preview_summarizes_totals_and_groups_by_file(
     assert "remove g" in out
     assert "add f" not in out
     assert "add g" not in out
-    assert "Removal hunks by file:" in out
+    assert "\n\nRemoval hunks by file:" in out
     assert "commits  hunks  lines  path" in out
     assert f"{remove_f[:7]}      1      1  f.txt" in out
     assert f"{remove_g[:7]}      1      1  g.txt" in out
@@ -167,9 +167,14 @@ def test_removals_preview_groups_skipped_hunks_by_reason_and_file(
     assert sh.main(["removals", base, "--dry-run"]) == 0
 
     out = capsys.readouterr().out
-    assert "Commits:" not in out
     assert "Skipped removal hunks: 2 commit(s), 2 file(s), 2 hunk(s), 3 line(s)" in out
     assert out.count("Skipped removal hunks:") == 1
+    assert out.index("Skipped removal hunks: 2 commit(s)") < out.index("Commits:")
+    assert "\n\nSkipped hunks by file:" in out
+    assert "remove old" in out
+    assert "remove alpha and beta" in out
+    assert "add alpha" not in out
+    assert "add beta" not in out
     assert "file existed before the base commit:" in out
     assert "deleted lines were introduced by 2 different commits:" in out
     assert f"{remove_old[:7]}      1      1  old.txt" in out

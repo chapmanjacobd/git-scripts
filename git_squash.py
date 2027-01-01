@@ -807,6 +807,31 @@ def format_count_table(
     return lines
 
 
+def selected_commit_log(plan: Plan, commit_shas: set[str]) -> list[str]:
+    """Return git log lines for the selected commits in history order."""
+    if not commit_shas:
+        return []
+    log = git(
+        [
+            "log",
+            "--oneline",
+            "--decorate",
+            "--first-parent",
+            "--no-color",
+            f"{plan.base.sha}..{plan.head.sha}",
+        ],
+        check=False,
+    )
+    if log.returncode != 0:
+        return []
+    lines: list[str] = []
+    for line in log.stdout.splitlines():
+        token = line.split(maxsplit=1)[0] if line else ""
+        if token and any(sha.startswith(token) for sha in commit_shas):
+            lines.append(line)
+    return lines
+
+
 def print_plan(plan: Plan, *, verbose: int = 0) -> None:
     """Print the report and proposed rewrite."""
     del verbose
@@ -843,27 +868,11 @@ def print_plan(plan: Plan, *, verbose: int = 0) -> None:
             + summary_counts(source_commits, files, len(plan.folds), deleted_lines)
         )
 
-    if source_commits:
-        log = git(
-            [
-                "log",
-                "--oneline",
-                "--decorate",
-                "--first-parent",
-                "--no-color",
-                f"{plan.base.sha}..{plan.head.sha}",
-            ],
-            check=False,
-        )
-        commit_lines = []
-        if log.returncode == 0:
-            for line in log.stdout.splitlines():
-                token = line.split(maxsplit=1)[0] if line else ""
-                if token and any(sha.startswith(token) for sha in source_commits):
-                    commit_lines.append(line)
-        if commit_lines:
-            removal.append("Commits:")
-            removal.extend(f"  {line}" for line in commit_lines)
+    commit_lines = selected_commit_log(plan, source_commits)
+    if commit_lines:
+        removal.append("Commits:")
+        removal.extend(f"  {line}" for line in commit_lines)
+        removal.append("")
 
     if plan.folds:
         by_file: dict[str, list[Fold]] = defaultdict(list)
@@ -897,6 +906,12 @@ def print_plan(plan: Plan, *, verbose: int = 0) -> None:
             "Skipped removal hunks: "
             + summary_counts(skip_commits, skip_files, len(skipped), skip_lines)
         ]
+        skip_commit_lines = selected_commit_log(plan, skip_commits)
+        if skip_commit_lines:
+            section.append("Commits:")
+            section.extend(f"  {line}" for line in skip_commit_lines)
+            section.append("")
+        section.append("Skipped hunks by file:")
         by_reason: dict[str, list[Skip]] = defaultdict(list)
         for skip in skipped:
             by_reason[skip.reason].append(skip)
