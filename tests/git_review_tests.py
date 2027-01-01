@@ -1530,3 +1530,210 @@ def test_ctrl_c_keeps_the_approvals_made_so_far(
 
     assert review(gr, monkeypatch, "p\nq\n") == 0
     assert remote_subjects(remote, base) == ["A"]
+
+
+def test_s_squashes_overlapping_hunks_into_the_target(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """s moves a later commit's touching hunk into the target and drops it."""
+    lines_repo(git_repo, tmp_path, target_line=2, later_line=6)
+    base = git_repo.rev_parse("HEAD^^")
+    original_tree = git_repo.rev_parse("HEAD^{tree}")
+
+    assert review(gr, monkeypatch, "s\ny\nq\n") == 0
+
+    out = capsys.readouterr().out
+    assert "squash hunks" in out
+    assert "later" in out
+    assert "line06 changed" in out
+    assert git_repo.output("log", "--reverse", "--format=%s", f"{base}..HEAD") == "target"
+    target_text = git_repo.output("show", "HEAD:lines.txt")
+    assert "line02 target" in target_text
+    assert "line06 changed" in target_text
+    assert git_repo.rev_parse("HEAD^{tree}") == original_tree
+    assert git_repo.output("status", "--porcelain", "--", "lines.txt") == ""
+    git_repo.assert_no_transient_state()
+
+
+def test_s_leaves_non_overlapping_hunks_in_the_later_commit(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the touching hunk moves; the later commit keeps its other edit."""
+    lines_base(git_repo, tmp_path)
+    replace_line(git_repo.file("lines.txt"), 2, "line02 target")
+    git_repo.run_git("add", "--", "lines.txt")
+    git_repo.run_git("commit", "-m", "target")
+    replace_line(git_repo.file("lines.txt"), 6, "line06 changed")
+    replace_line(git_repo.file("lines.txt"), 18, "line18 changed")
+    git_repo.run_git("add", "--", "lines.txt")
+    git_repo.run_git("commit", "-m", "later")
+    base = git_repo.rev_parse("HEAD^^")
+    original_tree = git_repo.rev_parse("HEAD^{tree}")
+
+    assert review(gr, monkeypatch, "s\ny\nq\n") == 0
+
+    assert git_repo.output(
+        "log", "--reverse", "--format=%s", f"{base}..HEAD"
+    ).splitlines() == ["target", "later"]
+    target_text = git_repo.output("show", "HEAD^:lines.txt")
+    assert "line02 target" in target_text
+    assert "line06 changed" in target_text
+    assert "line18 changed" not in target_text
+    later_diff = git_repo.output("show", "--format=", "HEAD")
+    assert "line18 changed" in later_diff
+    assert "line06 changed" not in later_diff
+    assert git_repo.rev_parse("HEAD^{tree}") == original_tree
+
+
+def test_s_preview_can_cancel_without_changing_history(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The preview prints the moved edit and waits for confirmation."""
+    lines_repo(git_repo, tmp_path, target_line=2, later_line=6)
+    original_head = git_repo.rev_parse("HEAD")
+
+    assert review(gr, monkeypatch, "s\nn\nq\n") == 0
+
+    out = capsys.readouterr().out
+    assert "squash hunks" in out
+    assert "line06 changed" in out
+    assert "squash cancelled" in out
+    assert git_repo.rev_parse("HEAD") == original_head
+
+
+def test_warning_prompt_offers_s_to_squash(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The touching-lines warning offers s and does not run git edit."""
+    lines_repo(git_repo, tmp_path, target_line=2, later_line=6)
+    target = git_repo.rev_parse("HEAD^")
+    calls: list[str] = []
+
+    def fake_edit(root, commit):
+        calls.append(commit)
+        return 0
+
+    monkeypatch.setattr(gr, "edit_commit", fake_edit)
+
+    assert review(gr, monkeypatch, "e\ns\ny\nq\n") == 0
+
+    out = capsys.readouterr().out
+    assert "touch this commit's lines" in out
+    assert "press s to squash" in out
+    assert calls == []
+    assert git_repo.rev_parse("HEAD^") != target
+    assert "line06 changed" in git_repo.file("lines.txt").read_text()
+
+
+def test_s_reports_when_no_later_hunk_touches_the_target(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """s does nothing when later commits do not touch the target's lines."""
+    pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("a.txt", "a\n", "target")
+    git_repo.commit_file("b.txt", "b\n", "later")
+    original_head = git_repo.rev_parse("HEAD")
+
+    assert review(gr, monkeypatch, "s\nq\n") == 0
+
+    assert "no later hunks touch this commit's lines" in capsys.readouterr().out
+    assert git_repo.rev_parse("HEAD") == original_head
+
+
+def test_s_preserves_uncommitted_worktree_changes(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A squash rewrite stashes and restores tracked and untracked changes."""
+    lines_repo(git_repo, tmp_path, target_line=2, later_line=6)
+    git_repo.file("lines.txt").write_text(
+        lines_text().replace("line10\n", "line10 dirty\n")
+    )
+    git_repo.file("notes.txt").write_text("scratch\n")
+
+    assert review(gr, monkeypatch, "s\ny\nq\n") == 0
+
+    assert "line10 dirty" in git_repo.file("lines.txt").read_text()
+    assert git_repo.file("notes.txt").read_text() == "scratch\n"
+    assert "line06 changed" in git_repo.output("show", "HEAD:lines.txt")
+    git_repo.assert_no_transient_state()
+
+
+def test_s_merges_across_an_intermediate_commit_changing_the_context(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A touching hunk still moves when intermediate commits changed its context."""
+    lines_base(git_repo, tmp_path)
+    replace_line(git_repo.file("lines.txt"), 2, "line02 target")
+    git_repo.run_git("add", "--", "lines.txt")
+    git_repo.run_git("commit", "-m", "target")
+    replace_line(git_repo.file("lines.txt"), 9, "line09 intermediate")
+    git_repo.run_git("add", "--", "lines.txt")
+    git_repo.run_git("commit", "-m", "intermediate")
+    replace_line(git_repo.file("lines.txt"), 6, "line06 changed")
+    git_repo.run_git("add", "--", "lines.txt")
+    git_repo.run_git("commit", "-m", "later")
+    base = git_repo.rev_parse("HEAD^^")
+    original_tree = git_repo.rev_parse("HEAD^{tree}")
+
+    assert review(gr, monkeypatch, "s\ny\nq\n") == 0
+
+    assert git_repo.output(
+        "log", "--reverse", "--format=%s", f"{base}..HEAD"
+    ).splitlines() == ["target", "intermediate"]
+    target_text = git_repo.output("show", "HEAD^:lines.txt")
+    assert "line02 target" in target_text
+    assert "line06 changed" in target_text
+    assert "line09 intermediate" not in target_text
+    assert "line09 intermediate" in git_repo.output("show", "HEAD:lines.txt")
+    assert git_repo.rev_parse("HEAD^{tree}") == original_tree
+
+
+def test_s_refuses_to_squash_across_a_merge_commit(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Non-linear history is reported instead of rewriting across merges."""
+    lines_repo(git_repo, tmp_path, target_line=2, later_line=6)
+    git_repo.run_git("checkout", "-q", "-b", "side", "HEAD^")
+    replace_line(git_repo.file("lines.txt"), 12, "line12 side")
+    git_repo.run_git("add", "--", "lines.txt")
+    git_repo.run_git("commit", "-m", "side")
+    git_repo.run_git("checkout", "-q", "main")
+    git_repo.run_git("merge", "--no-ff", "-m", "merge side", "side")
+    original_head = git_repo.rev_parse("HEAD")
+
+    assert review(gr, monkeypatch, "s\nq\n") == 0
+
+    out = capsys.readouterr().out
+    assert "cannot squash" in out
+    assert "merge" in out
+    assert git_repo.rev_parse("HEAD") == original_head
+    git_repo.assert_no_transient_state()

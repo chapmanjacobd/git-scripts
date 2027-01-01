@@ -40,6 +40,7 @@ Keys:
     e       edit the displayed commit's tree with git edit
     E       edit the displayed commit's index with git edit
     f       pick changed files with fzf and edit only those with git edit
+    s       squash later commits' touching hunks into the displayed commit
     a       amend the displayed commit into its parent, approve the result,
             and move to the next commit
     A       absorb the prior commit into the displayed one, approve the result,
@@ -62,6 +63,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -77,6 +79,8 @@ APPROVALS_FILE = git_state.STATE_FILENAME
 LEGACY_APPROVALS_FILE = "approvals.json"
 APPROVALS_SCHEMA = "CREATE TABLE approved (sha TEXT PRIMARY KEY)"
 HUNK_HEADER = re.compile(r"@@ -(\d+)(?:,(\d+))? ")
+HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+IDENTITY_RE = re.compile(r"^(.*) <([^>]*)> (-?\d+ [+-]\d{4})$")
 LINE_MARGIN = 4
 
 KEYS = """\
@@ -89,6 +93,7 @@ p       push the oldest run of approved commits
 e       edit the displayed commit's tree with git edit
 E       edit the displayed commit's index with git edit
 f       pick the displayed commit's changed files with fzf and edit only them
+s       squash later commits' touching hunks into the displayed commit
 a       amend the displayed commit into its parent, approve the result,
         and move to the next commit
 A       absorb the prior commit into the displayed one, approve the result,
@@ -104,7 +109,8 @@ def key_legend():
     """Return the compact key footer shown under the displayed commit."""
     return (
         " [y]approve   [u]napprove   [p]ush approved   [i] rebase\n"
-        " [e]dit tree   [E]dit index   [f] edit files   [d]rop   [a]mend"
+        " [e]dit tree   [E]dit index   [f] edit files   [s]quash hunks"
+        "   [d]rop   [a]mend"
         "   [A]bsorb"
         "   [o] OpenCode"
         "   [c] Copilot   [ ] commit   [?] help   [q]uit"
@@ -233,6 +239,534 @@ def commit_subject(root, sha):
 def short_sha(sha):
     """Return the abbreviation shown in the review header."""
     return sha[:7]
+
+
+@dataclass
+class DiffHunk:
+    """One hunk parsed from a commit diff."""
+
+    header: str
+    body: str
+    old_start: int
+    old_len: int
+    selected: bool = False
+
+    @property
+    def old_end(self):
+        return self.old_start + max(self.old_len - 1, 0)
+
+    @property
+    def text(self):
+        return self.header + self.body
+
+
+@dataclass
+class FileDiff:
+    """One file's parsed patch from a commit."""
+
+    path: str
+    header: str
+    raw: str
+    hunks: list[DiffHunk]
+    restricted: bool
+
+
+@dataclass
+class CommitDiff:
+    """A later commit and the hunks selected from it."""
+
+    sha: str
+    subject: str
+    parent: str | None
+    files: list[FileDiff]
+
+
+@dataclass
+class SquashPlan:
+    """Which later hunks would move into the displayed commit."""
+
+    target: str
+    parent: str | None
+    later: list[CommitDiff]
+
+
+@dataclass
+class MovedHunk:
+    """A hunk shown in the squash preview."""
+
+    source: str
+    source_subject: str
+    path: str
+    header: str
+    body: str
+
+
+@dataclass
+class LaterOutcome:
+    """What happens to a later commit after the squash."""
+
+    sha: str
+    subject: str
+    new_sha: str | None
+
+
+@dataclass
+class SquashResult:
+    """The rewritten commits built but not yet applied to HEAD."""
+
+    target: str
+    new_target: str
+    new_head: str
+    moved: list[MovedHunk]
+    later: list[LaterOutcome]
+
+
+def git_env(root, args, *, input_text=None, env=None):
+    """Run a git command with optional stdin and environment."""
+    return subprocess.run(
+        ["git", *args],
+        cwd=root,
+        env=env,
+        input=input_text,
+        text=True,
+        errors="surrogateescape",
+        capture_output=True,
+        check=False,
+    )
+
+
+@contextmanager
+def temporary_index():
+    """Yield an environment pointing Git at a disposable index file."""
+    fd, name = tempfile.mkstemp(prefix="git-review-index-")
+    os.close(fd)
+    os.unlink(name)
+    env = os.environ.copy()
+    env["GIT_INDEX_FILE"] = name
+    try:
+        yield env
+    finally:
+        try:
+            os.unlink(name)
+        except FileNotFoundError:
+            pass
+
+
+def parse_diff_path(line):
+    """Return the path from a ---/+++ diff header."""
+    value = line.rstrip("\n")
+    if "\t" in value:
+        value = value.split("\t", 1)[0]
+    if value in ("/dev/null", "a/", "b/"):
+        return value
+    if value.startswith(("a/", "b/")):
+        return value[2:]
+    return value
+
+
+def parse_diff_hunks(text):
+    """Split a full Git diff into per-file patches and hunks."""
+    lines = text.splitlines(keepends=True)
+    starts = [index for index, line in enumerate(lines) if line.startswith("diff --git ")]
+    starts.append(len(lines))
+    files = []
+    for position in range(len(starts) - 1):
+        block = lines[starts[position] : starts[position + 1]]
+        raw = "".join(block)
+        old_path = None
+        new_path = None
+        hunk_starts = []
+        for index, line in enumerate(block):
+            if line.startswith("--- "):
+                old_path = parse_diff_path(line[4:])
+            elif line.startswith("+++ "):
+                new_path = parse_diff_path(line[4:])
+            elif line.startswith("@@ "):
+                hunk_starts.append(index)
+        path = new_path if new_path not in (None, "/dev/null") else old_path
+        if not path or path in ("a/", "b/"):
+            continue
+        binary = any(
+            "Binary files " in line or "GIT binary patch" in line for line in block
+        )
+        new_file = any(line.startswith("new file mode ") for line in block)
+        deleted_file = any(line.startswith("deleted file mode ") for line in block)
+        if not hunk_starts:
+            files.append(FileDiff(path, raw, raw, [], True))
+            continue
+        header = "".join(block[: hunk_starts[0]])
+        hunks = []
+        for hunk_index, start in enumerate(hunk_starts):
+            end = (
+                hunk_starts[hunk_index + 1]
+                if hunk_index + 1 < len(hunk_starts)
+                else len(block)
+            )
+            hunk_block = block[start:end]
+            match = HUNK_RE.match(hunk_block[0].rstrip("\n"))
+            if match is None:
+                continue
+            body = "".join(hunk_block[1:])
+            old_start = int(match.group(1))
+            old_line = old_start
+            changed = []
+            for body_line in body.splitlines(keepends=True):
+                if body_line.startswith(" "):
+                    old_line += 1
+                elif body_line.startswith("-"):
+                    changed.append(old_line)
+                    old_line += 1
+                elif body_line.startswith("+"):
+                    changed.append(max(old_line - 1, 0))
+            if changed:
+                first = min(changed)
+                last = max(changed)
+            else:
+                count = int(match.group(2)) if match.group(2) is not None else 1
+                first = old_start
+                last = old_start + max(count - 1, 0)
+            hunks.append(
+                DiffHunk(
+                    hunk_block[0],
+                    body,
+                    first,
+                    last - first + 1,
+                )
+            )
+        files.append(
+            FileDiff(
+                path,
+                header,
+                raw,
+                hunks,
+                binary or new_file or deleted_file,
+            )
+        )
+    return files
+
+
+def commit_diff(root, sha, parent):
+    """Parse the file patches and hunks in *parent*..*sha*."""
+    result = git(
+        root,
+        [
+            "diff",
+            "--unified=3",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-renames",
+            "--binary",
+            "--full-index",
+            parent,
+            sha,
+        ],
+    )
+    if result.returncode != 0:
+        raise ReviewError(result.stderr.strip() or f"cannot diff {short_sha(sha)}")
+    return parse_diff_hunks(result.stdout)
+
+
+def build_squash_plan(root, target):
+    """Select later-commit hunks whose lines overlap the target's changes."""
+    parent = first_parent(root, target)
+    parent_ref = parent
+    if parent is None:
+        result = git(root, ["hash-object", "-t", "tree", "/dev/null"])
+        if result.returncode != 0:
+            raise ReviewError(result.stderr.strip() or "cannot inspect the root commit")
+        parent_ref = result.stdout.strip()
+    target_ranges = diff_line_ranges(root, parent_ref, target)
+    later_shas = git(root, ["rev-list", "--reverse", f"{target}..HEAD"]).stdout.split()
+    first_parent_shas = git(
+        root, ["rev-list", "--first-parent", "--reverse", f"{target}..HEAD"]
+    ).stdout.split()
+    if later_shas != first_parent_shas:
+        raise ReviewError("cannot squash hunks across merge commits")
+
+    later = []
+    for sha in later_shas:
+        commit_parent = first_parent(root, sha)
+        if commit_parent is None:
+            continue
+        subject = commit_subject(root, sha)
+        files = commit_diff(root, sha, commit_parent)
+        for file_diff in files:
+            if file_diff.restricted:
+                continue
+            ranges = target_ranges.get(file_diff.path)
+            if not ranges:
+                continue
+            for hunk in file_diff.hunks:
+                if ranges_overlap(
+                    ranges, [(hunk.old_start, hunk.old_end)]
+                ):
+                    hunk.selected = True
+        later.append(CommitDiff(sha, subject, commit_parent, files))
+    return SquashPlan(target, parent, later)
+
+
+def plan_moved_hunks(plan):
+    """Return the selected hunks in commit order for the preview."""
+    moved = []
+    for commit in plan.later:
+        for file_diff in commit.files:
+            if file_diff.restricted:
+                continue
+            for hunk in file_diff.hunks:
+                if hunk.selected:
+                    moved.append(
+                        MovedHunk(
+                            commit.sha,
+                            commit.subject,
+                            file_diff.path,
+                            hunk.header,
+                            hunk.body,
+                        )
+                    )
+    return moved
+
+
+def read_tree_into_index(root, env, tree):
+    """Load *tree* into the temporary index."""
+    result = git_env(root, ["read-tree", tree], env=env)
+    if result.returncode != 0:
+        raise ReviewError(result.stderr.strip() or "could not read a tree into the index")
+
+
+def write_index_tree(root, env):
+    """Write the temporary index as a tree object."""
+    result = git_env(root, ["write-tree"], env=env)
+    if result.returncode != 0:
+        raise ReviewError(result.stderr.strip() or "could not write a tree")
+    return result.stdout.strip()
+
+
+def run_index_apply(root, env, args, patch):
+    """Apply *patch* to the temporary index."""
+    return git_env(
+        root,
+        ["apply", "--cached", *args, "--whitespace=nowarn", "-"],
+        input_text=patch,
+        env=env,
+    )
+
+
+def tree_entry(root, revision, path):
+    """Return the mode and blob SHA of *path* at *revision*, or None."""
+    result = git(root, ["ls-tree", revision, "--", path])
+    if result.returncode != 0 or not result.stdout.strip():
+        return None
+    first = result.stdout.splitlines()[0]
+    left, _, _ = first.partition("\t")
+    parts = left.split()
+    if len(parts) != 3:
+        return None
+    return parts[0], parts[2]
+
+
+def replace_index_header(header, old_blob, new_blob, mode):
+    """Rewrite a file header's index line for a partial patch."""
+    line = f"index {old_blob}..{new_blob} {mode}\n"
+    lines = header.splitlines(keepends=True)
+    for index, existing in enumerate(lines):
+        if existing.startswith("index "):
+            lines[index] = line
+            return "".join(lines)
+    if lines and lines[0].startswith("diff --git "):
+        lines.insert(1, line)
+        return "".join(lines)
+    return header
+
+
+def apply_file_hunks(root, env, source_parent, file_diff, hunks):
+    """Apply selected or remaining hunks of one file to the temp index."""
+    if file_diff.restricted:
+        patch = file_diff.raw
+    else:
+        if not hunks:
+            return
+        patch = file_diff.header + "".join(hunk.text for hunk in hunks)
+    result = run_index_apply(root, env, [], patch)
+    if result.returncode == 0:
+        return
+    if file_diff.restricted:
+        result = run_index_apply(root, env, ["--3way"], file_diff.raw)
+        if result.returncode == 0:
+            return
+        detail = result.stderr.strip() or result.stdout.strip()
+        raise ReviewError(f"cannot apply {file_diff.path}: {detail}")
+
+    if source_parent is None:
+        raise ReviewError(f"cannot apply {file_diff.path}: missing parent commit")
+    with temporary_index() as base_env:
+        read_tree_into_index(root, base_env, f"{source_parent}^{{tree}}")
+        base_result = run_index_apply(root, base_env, [], patch)
+        if base_result.returncode != 0:
+            raise ReviewError(
+                f"cannot reproduce hunk in {file_diff.path}: "
+                f"{base_result.stderr.strip()}"
+            )
+        patched_tree = write_index_tree(root, base_env)
+    old_entry = tree_entry(root, source_parent, file_diff.path)
+    new_entry = tree_entry(root, patched_tree, file_diff.path)
+    if old_entry is None or new_entry is None:
+        raise ReviewError(f"cannot merge hunk in {file_diff.path}")
+    old_mode, old_blob = old_entry
+    new_mode, new_blob = new_entry
+    header = replace_index_header(
+        file_diff.header, old_blob, new_blob, new_mode or old_mode
+    )
+    merge_patch = header + "".join(hunk.text for hunk in hunks)
+    result = run_index_apply(root, env, ["--3way"], merge_patch)
+    if result.returncode != 0:
+        detail = result.stderr.strip() or result.stdout.strip()
+        raise ReviewError(f"hunk in {file_diff.path} conflicts with earlier changes: {detail}")
+
+
+def read_commit_metadata(root, sha):
+    """Read the author, committer, and message stored in *sha*."""
+    raw = git(root, ["cat-file", "commit", sha])
+    if raw.returncode != 0:
+        raise ReviewError(raw.stderr.strip() or f"cannot read {short_sha(sha)}")
+    header, separator, message = raw.stdout.partition("\n\n")
+    if not separator:
+        raise ReviewError(f"commit {short_sha(sha)} has no message separator")
+    metadata = {"message": message}
+    for line in header.splitlines():
+        if line.startswith(("author ", "committer ")):
+            role, _, value = line.partition(" ")
+            match = IDENTITY_RE.match(value)
+            if match is None:
+                raise ReviewError(f"cannot parse {role} line in {short_sha(sha)}")
+            metadata[f"{role}_name"] = match.group(1)
+            metadata[f"{role}_email"] = match.group(2)
+            metadata[f"{role}_date"] = match.group(3)
+    required = (
+        "author_name",
+        "author_email",
+        "author_date",
+        "committer_name",
+        "committer_email",
+        "committer_date",
+    )
+    if any(key not in metadata for key in required):
+        raise ReviewError(f"commit {short_sha(sha)} is missing identity metadata")
+    return metadata
+
+
+def create_commit(root, metadata, tree, parent):
+    """Create a commit with *metadata*, *tree*, and *parent*."""
+    args = ["commit-tree", tree]
+    if parent is not None:
+        args.extend(["-p", parent])
+    args.extend(["-F", "-"])
+    env = os.environ.copy()
+    env.update(
+        {
+            "GIT_AUTHOR_NAME": metadata["author_name"],
+            "GIT_AUTHOR_EMAIL": metadata["author_email"],
+            "GIT_AUTHOR_DATE": metadata["author_date"],
+            "GIT_COMMITTER_NAME": metadata["committer_name"],
+            "GIT_COMMITTER_EMAIL": metadata["committer_email"],
+            "GIT_COMMITTER_DATE": metadata["committer_date"],
+        }
+    )
+    result = git_env(
+        root, args, input_text=metadata["message"], env=env
+    )
+    if result.returncode != 0:
+        raise ReviewError(result.stderr.strip() or "could not create a commit")
+    sha = result.stdout.strip()
+    if not sha:
+        raise ReviewError("git commit-tree produced no commit")
+    return sha
+
+
+def build_squash_history(root, plan):
+    """Build the rewritten target and later commits in the object database."""
+    moved = plan_moved_hunks(plan)
+    if not moved:
+        raise ReviewError("no later hunks touch this commit's lines")
+
+    with temporary_index() as env:
+        read_tree_into_index(root, env, f"{plan.target}^{{tree}}")
+        for commit in plan.later:
+            for file_diff in commit.files:
+                if file_diff.restricted:
+                    continue
+                selected = [hunk for hunk in file_diff.hunks if hunk.selected]
+                if selected:
+                    apply_file_hunks(
+                        root, env, commit.parent, file_diff, selected
+                    )
+        new_target_tree = write_index_tree(root, env)
+
+    target_meta = read_commit_metadata(root, plan.target)
+    new_target = create_commit(root, target_meta, new_target_tree, plan.parent)
+
+    previous_tree = new_target_tree
+    previous_sha = new_target
+    later_outcomes = []
+    for commit in plan.later:
+        with temporary_index() as env:
+            read_tree_into_index(root, env, previous_tree)
+            applied_any = False
+            for file_diff in commit.files:
+                if file_diff.restricted:
+                    apply_file_hunks(root, env, commit.parent, file_diff, [])
+                    applied_any = True
+                    continue
+                selected = [hunk for hunk in file_diff.hunks if hunk.selected]
+                remaining = [hunk for hunk in file_diff.hunks if not hunk.selected]
+                if selected and not remaining:
+                    continue
+                if remaining:
+                    apply_file_hunks(root, env, commit.parent, file_diff, remaining)
+                    applied_any = True
+            tree = write_index_tree(root, env) if applied_any else previous_tree
+        if not applied_any or tree == previous_tree:
+            later_outcomes.append(LaterOutcome(commit.sha, commit.subject, None))
+            continue
+        metadata = read_commit_metadata(root, commit.sha)
+        new_sha = create_commit(root, metadata, tree, previous_sha)
+        later_outcomes.append(LaterOutcome(commit.sha, commit.subject, new_sha))
+        previous_tree = tree
+        previous_sha = new_sha
+
+    original_head_tree = git(root, ["rev-parse", "HEAD^{tree}"]).stdout.strip()
+    new_head_tree = git(
+        root, ["rev-parse", f"{previous_sha}^{{tree}}"]
+    ).stdout.strip()
+    if new_head_tree != original_head_tree:
+        raise ReviewError("rewritten tree does not match the original HEAD tree")
+    return SquashResult(
+        plan.target, new_target, previous_sha, moved, later_outcomes
+    )
+
+
+def reset_to_head(root, new_head):
+    """Move HEAD to *new_head*, preserving stashed worktree changes.
+
+    Returns a warning when history changed but restoring the stash failed.
+    """
+    stash_sha = stash_worktree(root)
+    try:
+        result = git(root, ["reset", "--hard", new_head])
+        if result.returncode != 0:
+            raise ReviewError(result.stderr.strip() or "could not update HEAD")
+    except ReviewError as exc:
+        if stash_sha:
+            try:
+                restore_stash(root, stash_sha)
+            except ReviewError as restore_exc:
+                raise ReviewError(f"{exc}; {restore_exc}") from restore_exc
+        raise
+    if stash_sha:
+        try:
+            restore_stash(root, stash_sha)
+        except ReviewError as exc:
+            return str(exc)
+    return None
 
 
 def split_upstream(ref):
@@ -1278,6 +1812,7 @@ class Reviewer:
                 )
                 + "\n"
                 + self.style.dim(
+                    "press s to squash the touching hunks into this commit; "
                     f"press {pending.key} again to {action} anyway; "
                     "any other key cancels"
                 )
@@ -1446,6 +1981,67 @@ class Reviewer:
         if warning:
             self.notice(warning)
         self.notice(f"dropped {short_sha(sha)}: {subject}")
+        return True
+
+    def squash_current(self):
+        """Preview and apply a hunk-level squash into the displayed commit."""
+        sha = self.current
+        approved_subjects = {self.subject(commit) for commit in self.approved}
+        try:
+            plan = build_squash_plan(self.root, sha)
+            moved = plan_moved_hunks(plan)
+            if not moved:
+                self.notice("no later hunks touch this commit's lines")
+                return True
+            result = build_squash_history(self.root, plan)
+        except ReviewError as exc:
+            self.notice(f"cannot squash: {exc}")
+            return True
+
+        print(
+            self.style.marker(
+                f"squash hunks into {short_sha(sha)} {self.subject(sha)}"
+            )
+        )
+        for hunk in result.moved:
+            print(
+                self.style.marker(
+                    f"  from {short_sha(hunk.source)} {hunk.source_subject}"
+                )
+            )
+            print(f"    {hunk.path} {hunk.header.strip()}")
+            for line in hunk.body.splitlines():
+                if line.startswith(("+", "-")) and not line.startswith(
+                    ("+++", "---")
+                ):
+                    print(f"      {line}")
+        kept = sum(1 for outcome in result.later if outcome.new_sha is not None)
+        print("  later commits:")
+        for outcome in result.later:
+            if outcome.new_sha is None:
+                state = "drop (all hunks moved)"
+            else:
+                state = f"keep as {short_sha(outcome.new_sha)}"
+            print(f"    {short_sha(outcome.sha)} {outcome.subject} -> {state}")
+        print(f"  history: {len(result.later) + 1} commit(s) -> {kept + 1}")
+
+        key = read_key("apply these hunks? [y/N] > ")
+        if key not in ("y", "Y"):
+            self.notice("squash cancelled")
+            return True
+        try:
+            warning = reset_to_head(self.root, result.new_head)
+        except ReviewError as exc:
+            self.notice(f"cannot squash: {exc}")
+            return True
+        self.refresh()
+        self.reconcile_approvals(approved_subjects)
+        if warning:
+            self.notice(warning)
+        self.notice(
+            f"squashed {len(result.moved)} hunk(s) into "
+            f"{short_sha(result.new_target)}: {self.subject(result.new_target)}"
+        )
         return True
 
     def edit_current(
@@ -1741,6 +2337,11 @@ class Reviewer:
 
             if self.pending_start is not None:
                 pending = self.pending_start
+                if key == "s":
+                    self.pending_start = None
+                    self.squash_current()
+                    redraw = True
+                    continue
                 if key == pending.key:
                     self.pending_start = None
                     if pending.action == "assistant":
@@ -1811,6 +2412,8 @@ class Reviewer:
                 redraw = self.edit_current(edit_index=True, key="E")
             elif key == "f":
                 redraw = self.edit_current(select=True, key="f")
+            elif key == "s":
+                redraw = self.squash_current()
             elif key == "a":
                 last = self.index + 1 == len(self.commits)
                 redraw = self.fold_current("amend")
