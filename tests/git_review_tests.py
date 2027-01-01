@@ -626,6 +626,26 @@ def test_quitting_leaves_all_commits_local(
     assert remote_head(remote) == base
 
 
+def test_quitting_reports_review_counts(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Quitting reports approved, unapproved, and remaining review counts."""
+    pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("first.txt", "first\n", "first")
+    git_repo.commit_file("second.txt", "second\n", "second")
+    git_repo.commit_file("third.txt", "third\n", "third")
+
+    assert review(gr, monkeypatch, "y\nq\n") == 0
+
+    out = capsys.readouterr().out
+    assert "review summary: 1 approved, 2 unapproved, 2 commit(s) left to review" in out
+    assert "commit(s) left local" not in out
+
+
 def test_dry_run_prints_the_push_without_pushing(
     gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:

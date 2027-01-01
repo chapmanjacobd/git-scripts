@@ -2323,7 +2323,18 @@ class Reviewer:
         if left and not self.printed_push_hint:
             print(f"{left} commit(s) left local")
 
+    def report_summary(self):
+        """Report the review queue when the user quits."""
+        approved = len(self.approved)
+        unapproved = len(self.commits) - approved
+        left_to_review = max(len(self.commits) - self.index, 0)
+        print(
+            f"review summary: {approved} approved, {unapproved} unapproved, "
+            f"{left_to_review} commit(s) left to review"
+        )
+
     def loop(self):
+        quit_requested = False
         redraw = True
         while self.index < len(self.commits) and not self.stopped:
             if redraw:
@@ -2371,11 +2382,13 @@ class Reviewer:
                 clear_pending(self.root)
                 self.notice("assistant edit discarded")
                 if key is None or key == "q":
+                    quit_requested = True
                     break
                 redraw = True
                 continue
 
             if key is None or key == "q":
+                quit_requested = True
                 break
 
             redraw = True
@@ -2448,7 +2461,10 @@ class Reviewer:
             self.cancel_pending()
         if self.stopped:
             return 1
-        self.report_leftovers()
+        if quit_requested:
+            self.report_summary()
+        else:
+            self.report_leftovers()
         return 0
 
 
