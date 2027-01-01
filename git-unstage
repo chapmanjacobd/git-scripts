@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # 0BSD (BSD Zero Clause)
 
-"""Safely stash, unstage, or discard staged changes."""
+"""Safely unstage changes by stashing or discarding them."""
 
 from __future__ import annotations
 
@@ -14,18 +14,20 @@ def argument_parser() -> argparse.ArgumentParser:
     """Return the command-line argument parser."""
     parser = argparse.ArgumentParser(
         description=(
-            "Safely remove staged changes. By default, staged changes are "
-            "saved in a new stash."
+            "Stash staged changes by default. Use --rm to discard them or "
+            "--keep to leave worktree content unchanged."
         )
     )
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument(
-        "--unstage",
+        "--keep",
         action="store_true",
         help="remove staged status while leaving worktree content unchanged",
     )
     modes.add_argument(
-        "--discard",
+        "-d",
+        "--rm",
+        dest="discard",
         action="store_true",
         help="discard staged changes while preserving unstaged changes",
     )
@@ -74,7 +76,7 @@ def check_staged_patch_is_safe(patch: bytes) -> int:
     if result.returncode == 0:
         return 0
     print(
-        "git-rm-staged: staged and unstaged changes overlap; "
+        "git-unstage: staged and unstaged changes overlap; "
         "refusing to risk unstaged work",
         file=sys.stderr,
     )
@@ -89,10 +91,10 @@ def main(argv: list[str] | None = None) -> int:
     if error:
         return error
     if not staged:
-        print("git-rm-staged: no staged changes", file=sys.stderr)
+        print("git-unstage: no staged changes", file=sys.stderr)
         return 0
 
-    if args.unstage:
+    if args.keep:
         return subprocess.run(["git", "reset"], check=False).returncode
 
     patch, error = staged_patch()
@@ -105,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.discard:
         stash = subprocess.run(
-            ["git", "stash", "push", "--staged", "--message", "git-rm-staged"],
+            ["git", "stash", "push", "--staged", "--message", "git-unstage"],
             check=False,
         )
         if stash.returncode != 0:
@@ -116,24 +118,24 @@ def main(argv: list[str] | None = None) -> int:
         )
         if dropped.returncode != 0:
             print(
-                "git-rm-staged: could not remove the temporary stash; "
+                "git-unstage: could not remove the temporary stash; "
                 "staged changes remain recoverable",
                 file=sys.stderr,
             )
             return dropped.returncode
         print(
-            "git-rm-staged: discarded staged changes and kept unstaged changes",
+            "git-unstage: discarded staged changes and kept unstaged changes",
             file=sys.stderr,
         )
         return 0
 
     stashed = subprocess.run(
-        ["git", "stash", "push", "--staged", "--message", "git-rm-staged"],
+        ["git", "stash", "push", "--staged", "--message", "git-unstage"],
         check=False,
     )
     if stashed.returncode == 0:
         print(
-            "git-rm-staged: staged changes stashed; recover with "
+            "git-unstage: staged changes stashed; recover with "
             "`git stash pop`",
             file=sys.stderr,
         )
