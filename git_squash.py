@@ -187,9 +187,11 @@ class Fold:
     @property
     def deleted_count(self) -> int:
         """Return the number of deleted lines covered by this fold."""
-        if self.hunk is None:
-            return 0
-        return len(self.hunk.deleted_lines)
+        if self.hunk is not None:
+            return len(self.hunk.deleted_lines)
+        if self.file_diff is not None:
+            return sum(len(hunk.deleted_lines) for hunk in self.file_diff.hunks)
+        return 0
 
 
 @dataclass
@@ -200,6 +202,17 @@ class Skip:
     path: str
     header: str
     reason: str
+    deleted_count: int = 0
+
+
+@dataclass
+class ProblematicDiff:
+    """A full diff that touches an addition or move and needs review."""
+
+    commit: Commit
+    path: str
+    reasons: tuple[str, ...]
+    raw: str
 
 
 @dataclass
@@ -213,6 +226,7 @@ class Plan:
     folds: list[Fold]
     skipped: list[Skip]
     folds_by_owner: dict[str, list[Fold]]
+    problematic: list[ProblematicDiff] = field(default_factory=list)
 
 
 @dataclass
@@ -582,9 +596,18 @@ def build_plan(base_revision: str, *, target_owner: str | None = None) -> Plan:
                         continue
                 if target_owner is not None:
                     continue
+                deleted_count = sum(
+                    len(hunk.deleted_lines) for hunk in file_diff.hunks
+                )
                 if tree_has_path(base.tree, path):
                     skipped.append(
-                        Skip(commit, path, "deleted file", "file existed before the base commit")
+                        Skip(
+                            commit,
+                            path,
+                            "deleted file",
+                            "file existed before the base commit",
+                            deleted_count,
+                        )
                     )
                 else:
                     skipped.append(
@@ -593,6 +616,7 @@ def build_plan(base_revision: str, *, target_owner: str | None = None) -> Plan:
                             path,
                             "deleted file",
                             "file was not created inside the commit range",
+                            deleted_count,
                         )
                     )
         for file_diff in current.files:
@@ -617,6 +641,7 @@ def build_plan(base_revision: str, *, target_owner: str | None = None) -> Plan:
                             file_diff.path,
                             hunk.display_header,
                             f"deleted lines come from {len(unique)} different commits",
+                            len(hunk.deleted_lines),
                         )
                     )
                     continue
@@ -629,6 +654,7 @@ def build_plan(base_revision: str, *, target_owner: str | None = None) -> Plan:
                                 file_diff.path,
                                 hunk.display_header,
                                 "deleted lines were introduced before the base commit",
+                                len(hunk.deleted_lines),
                             )
                         )
                     continue
@@ -651,7 +677,53 @@ def build_plan(base_revision: str, *, target_owner: str | None = None) -> Plan:
     for fold in folds:
         if fold.kind == "hunk":
             folds_by_owner[fold.owner.sha].append(fold)
-    return Plan(base, head, commits, diffs, folds, skipped, folds_by_owner)
+    problematic = find_problematic_diffs(commits, diffs)
+    return Plan(base, head, commits, diffs, folds, skipped, folds_by_owner, problematic)
+
+
+def find_problematic_diffs(
+    commits: Sequence[Commit],
+    diffs: dict[str, CommitDiff],
+) -> list[ProblematicDiff]:
+    """Find full diffs whose deletions touch additions or moved lines."""
+    problematic: list[ProblematicDiff] = []
+    for commit in commits:
+        for file_diff in diffs[commit.sha].files:
+            if file_diff.restricted:
+                continue
+            hunks = file_diff.hunks
+            reasons: set[str] = set()
+            for hunk in hunks:
+                if not hunk.deleted_lines:
+                    continue
+                deleted_runs = {run for run in hunk.line_runs("-") if run}
+                added_runs = {run for run in hunk.line_runs("+") if run}
+                if hunk.has_additions:
+                    if deleted_runs & added_runs:
+                        reasons.add("deletion touches move")
+                    else:
+                        reasons.add("deletion touches addition")
+                    continue
+                other_added: set[tuple[str, ...]] = set()
+                touches_addition = False
+                for other in hunks:
+                    if other is hunk or not other.has_additions:
+                        continue
+                    other_added.update(run for run in other.line_runs("+") if run)
+                    if ranges_overlap(
+                        [hunk.change_old_range],
+                        [other.change_old_range],
+                    ):
+                        touches_addition = True
+                if deleted_runs & other_added:
+                    reasons.add("deletion touches move")
+                elif touches_addition:
+                    reasons.add("deletion touches addition")
+            if reasons:
+                problematic.append(
+                    ProblematicDiff(commit, file_diff.path, tuple(sorted(reasons)), file_diff.raw)
+                )
+    return problematic
 
 
 def plan_owner_removals(target_sha: str) -> Plan:
@@ -662,54 +734,123 @@ def plan_owner_removals(target_sha: str) -> Plan:
     return build_plan(target.parent, target_owner=target.sha)
 
 
+def summary_counts(
+    commits: set[str],
+    files: set[str],
+    hunks: int,
+    lines: int,
+) -> str:
+    """Format a unique total count summary for a section."""
+    return (
+        f"{len(commits)} commit(s), {len(files)} file(s), "
+        f"{hunks} hunk(s), {lines} line(s)"
+    )
+
+
+def file_counts(commits: set[str], hunks: int, lines: int) -> str:
+    """Format per-file counts for a section group."""
+    return f"{len(commits)} commit(s), {hunks} hunk(s), {lines} line(s)"
+
+
 def print_plan(plan: Plan, *, verbose: int = 0) -> None:
     """Print the report and proposed rewrite."""
     if not plan.folds:
         print("No later removal hunks to fold.")
-        if plan.skipped:
-            print()
-            print(f"Skipped removal hunks ({len(plan.skipped)}):")
-            for skip in plan.skipped:
-                print(f"  {skip.source.short} {skip.path} {skip.header}: {skip.reason}")
-        return
-
-    print(f"Removal hunks ({len(plan.folds)}):")
-    for index, fold in enumerate(plan.folds, start=1):
-        if fold.kind == "file":
+    else:
+        source_commits = {fold.source.sha for fold in plan.folds}
+        files = {fold.path for fold in plan.folds}
+        lines = sum(fold.deleted_count for fold in plan.folds)
+        print(
+            "Removal hunks: "
+            + summary_counts(source_commits, files, len(plan.folds), lines)
+        )
+        for index, fold in enumerate(plan.folds, start=1):
+            if fold.kind == "file":
+                print(
+                    f"  r{index}  {fold.source.short} {fold.source.subject}"
+                    f" -> {fold.owner.short} {fold.owner.subject}"
+                )
+                print(
+                    f"      delete {fold.path} (rewrites {len(fold.rewritten)} earlier commit(s))"
+                )
+                continue
             print(
                 f"  r{index}  {fold.source.short} {fold.source.subject}"
                 f" -> {fold.owner.short} {fold.owner.subject}"
             )
             print(
-                f"      delete {fold.path} (rewrites {len(fold.rewritten)} earlier commit(s))"
+                f"      {fold.path} {fold.hunk.display_header if fold.hunk else ''}"
+                f"  ({fold.deleted_count} line(s))"
             )
-            continue
-        print(
-            f"  r{index}  {fold.source.short} {fold.source.subject}"
-            f" -> {fold.owner.short} {fold.owner.subject}"
-        )
-        print(
-            f"      {fold.path} {fold.hunk.display_header if fold.hunk else ''}"
-            f"  ({fold.deleted_count} line(s))"
-        )
-        if verbose:
-            for line in (fold.hunk.body if fold.hunk else "").splitlines():
-                if line.startswith("-"):
-                    print(f"          {line}")
+            if verbose:
+                for line in (fold.hunk.body if fold.hunk else "").splitlines():
+                    if line.startswith("-"):
+                        print(f"          {line}")
+
+        print()
+        print("Removal hunks by file:")
+        for path in sorted(files):
+            group = [fold for fold in plan.folds if fold.path == path]
+            print(
+                f"  {path}  "
+                + file_counts(
+                    {fold.source.sha for fold in group},
+                    len(group),
+                    sum(fold.deleted_count for fold in group),
+                )
+            )
+
+    if plan.problematic:
+        print()
+        print(f"Diffs touching additions or moves ({len(plan.problematic)}):")
+        for item in plan.problematic:
+            reasons = ", ".join(item.reasons)
+            print(
+                f"  {item.commit.short} {item.commit.subject}"
+                f" {item.path} ({reasons})"
+            )
+            for line in item.raw.rstrip("\n").splitlines():
+                print(f"    {line}")
 
     if plan.skipped:
         print()
-        print(f"Skipped removal hunks ({len(plan.skipped)}):")
-        for skip in plan.skipped:
-            print(f"  {skip.source.short} {skip.path} {skip.header}: {skip.reason}")
-
-    print()
-    owner_count = len({fold.owner.sha for fold in plan.folds if fold.kind == "hunk"})
-    source_count = len({fold.source.sha for fold in plan.folds})
-    print(
-        f"{len(plan.folds)} removal hunk(s) from {source_count} commit(s)"
-        f" across {owner_count} earlier commit(s)."
-    )
+        skipped = plan.skipped
+        skip_commits = {skip.source.sha for skip in skipped}
+        skip_files = {skip.path for skip in skipped}
+        skip_lines = sum(skip.deleted_count for skip in skipped)
+        print(
+            "Skipped removal hunks: "
+            + summary_counts(skip_commits, skip_files, len(skipped), skip_lines)
+        )
+        by_reason: dict[str, list[Skip]] = defaultdict(list)
+        for skip in skipped:
+            by_reason[skip.reason].append(skip)
+        for reason in sorted(by_reason):
+            group = by_reason[reason]
+            print(
+                f"  {reason}: "
+                + summary_counts(
+                    {skip.source.sha for skip in group},
+                    {skip.path for skip in group},
+                    len(group),
+                    sum(skip.deleted_count for skip in group),
+                )
+            )
+            by_path: dict[str, list[Skip]] = defaultdict(list)
+            for skip in group:
+                by_path[skip.path].append(skip)
+            for path in sorted(by_path):
+                path_group = by_path[path]
+                print(
+                    f"    {path}: "
+                    + file_counts(
+                        {skip.source.sha for skip in path_group},
+                        len(path_group),
+                        sum(skip.deleted_count for skip in path_group),
+                    )
+                )
+                for skip in path_group:
+                    print(f"      {skip.source.short} {skip.header}")
 
 
 @contextmanager

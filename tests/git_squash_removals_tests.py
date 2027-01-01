@@ -139,7 +139,7 @@ def test_dry_run_is_the_default(sr, git_repo, capsys) -> None:
     assert repo.rev_parse() == head
     assert subjects(repo) == ["base", "add extra", "add added", "remove added"]
     out = capsys.readouterr().out
-    assert "Removal hunks (1):" in out
+    assert "Removal hunks: 1 commit(s), 1 file(s), 1 hunk(s), 1 line(s)" in out
     assert "Dry run; no changes made." in out
 
 
