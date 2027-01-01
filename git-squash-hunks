@@ -1,0 +1,304 @@
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Fold later hunks into an earlier commit using a selectable strategy.
+
+Strategies:
+
+    touching   fold later hunks touching TARGET's changed lines into TARGET
+    moves      fold later exact moved hunks owned by TARGET into TARGET
+    removals   fold later removal hunks across BASE..HEAD into their owners
+
+For ``touching`` and ``moves`` the optional REV is the target commit
+(default: HEAD). For ``removals`` it is the base commit (default: @{upstream}).
+
+The default is a dry-run report:
+
+    git squash-hunks touching HEAD~2
+    git squash-hunks moves HEAD~3 --apply --yes
+    git squash-hunks removals main --apply --yes
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import subprocess
+import sys
+from collections.abc import Sequence
+
+from git_io import configure_stdio
+from git_squash import (
+    SquashError,
+    build_move_plan,
+    build_new_history,
+    build_plan,
+    build_squash_history,
+    build_squash_plan,
+    default_base,
+    git,
+    plan_selected_hunks,
+    print_plan,
+    resolve,
+    set_root,
+    unique_branch_name,
+)
+
+configure_stdio()
+
+PROG = "git squash-hunks"
+LOG = logging.getLogger("git-squash-hunks")
+BACKUP_PREFIX = "backup/squash-hunks"
+SHORT_SHA_LEN = 7
+STRATEGIES = ("touching", "moves", "removals")
+OPERATION_MARKERS = (
+    "MERGE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "rebase-merge",
+    "rebase-apply",
+    "sequencer",
+)
+
+
+def ensure_repo() -> None:
+    """Fail unless the current directory is inside a Git worktree."""
+    result = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"],
+        text=True,
+        encoding="utf-8",
+        errors="surrogateescape",
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0 or not result.stdout.strip():
+        raise SquashError("not inside a Git worktree")
+    set_root(result.stdout.strip())
+    check = git(["rev-parse", "--is-inside-work-tree"], check=False)
+    if check.returncode != 0 or check.stdout.strip() != "true":
+        raise SquashError("not inside a Git worktree")
+
+
+def in_progress_operation() -> str | None:
+    """Return the marker of an unfinished merge, pick, or rebase, if any."""
+    git_dir = git(["rev-parse", "--absolute-git-dir"]).stdout.strip()
+    for marker in OPERATION_MARKERS:
+        if os.path.exists(os.path.join(git_dir, marker)):
+            return marker
+    return None
+
+
+def ensure_clean() -> None:
+    """Fail if a rewrite is in progress or tracked files have changes."""
+    marker = in_progress_operation()
+    if marker is not None:
+        raise SquashError(f"{marker} is in progress; finish it before rewriting history")
+    status = git(["status", "--porcelain", "--untracked-files=no"]).stdout
+    if status.strip():
+        raise SquashError("worktree has staged or unstaged changes; commit or stash them first")
+
+
+def print_forward_plan(plan, strategy: str) -> bool:
+    """Print the forward-squash plan and return whether there is work."""
+    moved = plan_selected_hunks(plan)
+    if not moved:
+        print("No later hunks to fold into this commit.")
+        return False
+    label = "Moved hunks" if strategy == "moves" else "Touching hunks"
+    print(f"{label} ({len(moved)}):")
+    print(f"  target {plan.target.short} {plan.target.subject}")
+    for index, hunk in enumerate(moved, start=1):
+        print(f"  h{index}  from {hunk.source[:SHORT_SHA_LEN]} {hunk.source_subject}")
+        print(f"      {hunk.path} {hunk.header.strip()}")
+        for line in hunk.body.splitlines():
+            if line.startswith(("+", "-")):
+                print(f"        {line}")
+    return True
+
+
+def apply_rewrite(
+    plan,
+    *,
+    strategy: str,
+    backup: bool,
+    sign_mode: str,
+) -> tuple[str, str]:
+    """Rewrite HEAD according to *plan* and return (new_head, backup_branch)."""
+    ensure_clean()
+    old_head = resolve("HEAD")
+    if strategy == "removals":
+        result = build_new_history(plan, sign_mode=sign_mode)
+    else:
+        result = build_squash_history(plan, sign_mode=sign_mode)
+    new_head = result.new_head
+    backup_name = ""
+    if backup:
+        backup_name = unique_branch_name(f"{BACKUP_PREFIX}-{old_head[:SHORT_SHA_LEN]}")
+        git(["branch", backup_name, old_head])
+    reset = git(
+        ["reset", "--hard", new_head],
+        env={**os.environ, "GIT_REFLOG_ACTION": f"{PROG}: fold {strategy} hunks"},
+    )
+    if reset.returncode != 0:
+        raise SquashError(reset.stderr.strip() or "could not update HEAD")
+    return new_head, backup_name
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the command-line parser."""
+    parser = argparse.ArgumentParser(
+        prog=PROG,
+        description=__doc__.splitlines()[0] if __doc__ else "",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "The default base for removals is @{upstream}; the default target for\n"
+            "touching/moves is HEAD. A backup branch is created unless --no-backup.\n"
+            "Undo with: git reset --hard <backup-branch>"
+        ),
+    )
+    parser.add_argument(
+        "strategy",
+        choices=STRATEGIES,
+        help="which later hunks to fold",
+    )
+    parser.add_argument(
+        "rev",
+        nargs="?",
+        default=None,
+        help="target commit (touching/moves) or base commit (removals)",
+    )
+    parser.add_argument(
+        "--apply",
+        "-a",
+        action="store_true",
+        help="rewrite history after printing the plan",
+    )
+    parser.add_argument(
+        "--dry-run",
+        "-n",
+        action="store_true",
+        help="print the plan without rewriting (the default)",
+    )
+    parser.add_argument(
+        "--sign",
+        nargs="?",
+        const="all",
+        default="auto",
+        choices=["auto", "all", "none"],
+        help=(
+            "sign rewritten commits: auto re-signs signed commits, all signs "
+            "every rewritten commit, none disables signing (default: auto)"
+        ),
+    )
+    parser.add_argument(
+        "--no-sign",
+        action="store_const",
+        const="none",
+        dest="sign",
+        help="do not sign rewritten commits",
+    )
+    parser.add_argument(
+        "--yes",
+        "-y",
+        action="store_true",
+        help="do not prompt for confirmation",
+    )
+    parser.add_argument(
+        "--no-backup",
+        action="store_true",
+        help="do not create a backup branch",
+    )
+    parser.add_argument(
+        "--verbose",
+        "-v",
+        action="count",
+        default=0,
+        help="log more detail; repeat for git commands",
+    )
+    return parser
+
+
+def configure_logging(verbosity: int) -> None:
+    """Apply the requested logging level."""
+    if verbosity >= 2:
+        level = logging.DEBUG
+    elif verbosity == 1:
+        level = logging.INFO
+    else:
+        level = logging.WARNING
+    logging.basicConfig(level=level, format="%(message)s", force=True)
+
+
+def confirm() -> bool:
+    """Ask before rewriting history."""
+    if not sys.stdin.isatty():
+        raise SquashError(
+            "refusing to rewrite history without --yes when stdin is not a terminal"
+        )
+    try:
+        answer = input("Proceed? [y/N] ")
+    except EOFError:
+        return False
+    return answer.strip().lower() in {"y", "yes"}
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run the command-line interface."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    configure_logging(args.verbose)
+    if args.apply and args.dry_run:
+        parser.error("--apply and --dry-run are mutually exclusive")
+    try:
+        ensure_repo()
+        if args.strategy == "removals":
+            base = args.rev or default_base()
+            plan = build_plan(base)
+            print_plan(plan, verbose=args.verbose)
+            has_work = bool(plan.folds)
+        else:
+            target = args.rev or "HEAD"
+            if args.strategy == "touching":
+                plan = build_squash_plan(target)
+            else:
+                plan = build_move_plan(target)
+            has_work = print_forward_plan(plan, args.strategy)
+        if not has_work:
+            return 0
+        if args.dry_run or not args.apply:
+            print("Dry run; no changes made. Pass --apply to rewrite.")
+            return 0
+        if not args.yes and not confirm():
+            print("Aborted; nothing changed.")
+            return 0
+        old_head = resolve("HEAD")
+        new_head, backup_name = apply_rewrite(
+            plan,
+            strategy=args.strategy,
+            backup=not args.no_backup,
+            sign_mode=args.sign,
+        )
+        print()
+        print(f"Rewrote {old_head[:SHORT_SHA_LEN]} -> {new_head[:SHORT_SHA_LEN]}")
+        if backup_name:
+            print(f"Backup: {backup_name}")
+            print(f"Undo: git reset --hard {backup_name}")
+        else:
+            print(f"Undo: git reset --hard {old_head}")
+        return 0
+    except (SquashError, OSError) as exc:
+        sys.stdout.flush()
+        print(f"{PROG}: error: {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        sys.stdout.flush()
+        return 130
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt:
+        print(f"{PROG}: interrupted; check 'git status'", file=sys.stderr)
+        raise SystemExit(130)

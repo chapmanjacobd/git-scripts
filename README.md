@@ -2,7 +2,7 @@
 
 Small Git workflow commands for reviewing, fixing, inspecting, and rearranging history.
 
-The project contains 120 executable `git-*` commands, 8 shared Python helper modules, and the self-contained test suite.
+The project contains 121 executable `git-*` commands, 8 shared Python helper modules, and the self-contained test suite.
 
 Project home: <https://github.com/chapmanjacobd/git-scripts>
 
@@ -64,6 +64,7 @@ The layout is flat: scripts and their helper modules live together in the reposi
 | `git absorb` | Collapse a commit range into a single commit |
 | `git squash-fixups` | Squash `fixup!` commits, routing misplaced hunks to their targets |
 | `git squash-removals` | Fold later removal hunks into the earlier commits that introduced them |
+| `git squash-hunks` | Generic CLI for touching, moved, or removal hunk folding |
 | `git copy` | Copy commits or ranges into another repository |
 | `git move` | Move recent commits to another branch, worktree, or repository |
 | `git audit` | Audit tracked code files across history |
@@ -103,6 +104,7 @@ BSD Zero Clause (0BSD)
 | `git merge-or-rebase` | Sync the current branch with <target>, preferring merge, then rebase, then git-imerge. |
 | `git squash-fixups` | Squash ``fixup!`` commits into their targets, routing misplaced hunks. |
 | `git squash-removals` | Fold later removal hunks into the earlier commits that introduced them. |
+| `git squash-hunks` | Fold later hunks into an earlier commit using touching, moves, or removals strategy. |
 | `git untracked` | Print untracked paths in the working tree. |
 | `git ls` | List tracked files; --ignored lists ignored untracked files and --status filters ls-files by status letter. |
 | `git difft` | Show a diff using difftastic (difft). |

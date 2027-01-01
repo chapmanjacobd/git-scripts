@@ -142,6 +142,7 @@ script-files = [
     "git-serve",
     "git-size",
     "git-squash-fixups",
+    "git-squash-hunks",
     "git-squash-removals",
     "git-ssh-copy-diff",
     "git-ssh-copy-diff-staged",
