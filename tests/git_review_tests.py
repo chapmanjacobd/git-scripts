@@ -633,7 +633,7 @@ def test_quitting_reports_review_counts(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Quitting reports approved, unapproved, and remaining review counts."""
+    """Quitting reports approved and skipped review counts."""
     pushed_base(git_repo, tmp_path)
     git_repo.commit_file("first.txt", "first\n", "first")
     git_repo.commit_file("second.txt", "second\n", "second")
@@ -642,7 +642,7 @@ def test_quitting_reports_review_counts(
     assert review(gr, monkeypatch, "y\nq\n") == 0
 
     out = capsys.readouterr().out
-    assert "review summary: 1 approved, 2 unapproved, 2 commit(s) left to review" in out
+    assert "status: 1/3 approved, 2 skipped" in out
     assert "commit(s) left local" not in out
 
 

@@ -2326,12 +2326,9 @@ class Reviewer:
     def report_summary(self):
         """Report the review queue when the user quits."""
         approved = len(self.approved)
-        unapproved = len(self.commits) - approved
-        left_to_review = max(len(self.commits) - self.index, 0)
-        print(
-            f"review summary: {approved} approved, {unapproved} unapproved, "
-            f"{left_to_review} commit(s) left to review"
-        )
+        total = len(self.commits)
+        skipped = total - approved
+        print(f"status: {approved}/{total} approved, {skipped} skipped")
 
     def loop(self):
         quit_requested = False
