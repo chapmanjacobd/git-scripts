@@ -1,0 +1,8 @@
+complete -c git-squash-removals -f -a '(__fish_git_custom_revisions)' -d 'Oldest commit to rewrite (default: @{upstream})'
+complete -c git-squash-removals -s a -l apply -d 'Rewrite history after printing the plan'
+complete -c git-squash-removals -s n -l dry-run -d 'Print the plan without rewriting (the default)'
+complete -c git-squash-removals -l sign -x -a 'auto all none' -d 'Sign rewritten commits'
+complete -c git-squash-removals -l no-sign -d 'Do not sign rewritten commits'
+complete -c git-squash-removals -s y -l yes -d 'Do not prompt for confirmation'
+complete -c git-squash-removals -l no-backup -d 'Do not create a backup branch'
+complete -c git-squash-removals -s v -l verbose -d 'Log more detail; repeat for git commands'
