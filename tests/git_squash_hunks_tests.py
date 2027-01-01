@@ -31,8 +31,8 @@ def subjects(repo) -> list[str]:
     return repo.output("log", "--reverse", "--format=%s").splitlines()
 
 
-def test_touching_dry_run_is_the_default(sh, git_repo, capsys) -> None:
-    """The plan prints without rewriting history unless --apply is passed."""
+def test_touching_dry_run_prints_plan_without_rewriting(sh, git_repo, capsys) -> None:
+    """--dry-run prints the plan and leaves history untouched."""
     repo = git_repo
     repo.commit_file("lines.txt", lines_text(), "base")
     replace_line(repo.file("lines.txt"), 2, "line02 target")
@@ -44,7 +44,7 @@ def test_touching_dry_run_is_the_default(sh, git_repo, capsys) -> None:
     repo.run_git("commit", "-m", "later")
     original_head = repo.rev_parse()
 
-    assert sh.main(["touching", target]) == 0
+    assert sh.main(["touching", target, "--dry-run"]) == 0
 
     assert repo.rev_parse() == original_head
     assert subjects(repo) == ["base", "target", "later"]
@@ -67,7 +67,7 @@ def test_touching_folds_overlapping_hunks_into_the_target(sh, git_repo) -> None:
     base = repo.rev_parse("HEAD^^")
     original_tree = repo.rev_parse("HEAD^{tree}")
 
-    assert sh.main(["touching", target, "--apply", "--yes"]) == 0
+    assert sh.main(["touching", target, "--yes"]) == 0
 
     assert subjects(repo) == ["base", "target"]
     assert repo.output("log", "--reverse", "--format=%s", f"{base}..HEAD") == "target"
@@ -98,7 +98,7 @@ def test_moves_folds_an_exact_move_into_the_target(sh, git_repo) -> None:
     base = repo.rev_parse("HEAD^^")
     original_tree = repo.rev_parse("HEAD^{tree}")
 
-    assert sh.main(["moves", target, "--apply", "--yes"]) == 0
+    assert sh.main(["moves", target, "--yes"]) == 0
 
     assert subjects(repo) == ["base", "target"]
     assert repo.output("log", "--reverse", "--format=%s", f"{base}..HEAD") == "target"
@@ -115,7 +115,7 @@ def test_removals_folds_deletion_hunks_across_the_range(sh, git_repo) -> None:
     repo.commit_file("f.txt", "one\nkeep\nthree\nextra\n", "remove added")
     original_tree = repo.rev_parse("HEAD^{tree}")
 
-    assert sh.main(["removals", base, "--apply", "--yes"]) == 0
+    assert sh.main(["removals", base, "--yes"]) == 0
 
     assert subjects(repo) == ["base", "add feature"]
     assert repo.file("f.txt").read_text() == "one\nkeep\nthree\nextra\n"
@@ -134,13 +134,18 @@ def test_removals_preview_summarizes_totals_and_groups_by_file(
     repo.commit_file("f.txt", "f-base\n", "remove f")
     repo.commit_file("g.txt", "g-base\n", "remove g")
 
-    assert sh.main(["removals", base]) == 0
+    assert sh.main(["removals", base, "--dry-run"]) == 0
 
     out = capsys.readouterr().out
     assert "Removal hunks: 2 commit(s), 2 file(s), 2 hunk(s), 2 line(s)" in out
+    assert "Commits:" in out
+    assert "remove f" in out
+    assert "remove g" in out
     assert "Removal hunks by file:" in out
-    assert "f.txt  1 commit(s), 1 hunk(s), 1 line(s)" in out
-    assert "g.txt  1 commit(s), 1 hunk(s), 1 line(s)" in out
+    assert "commits  hunks  lines  path" in out
+    assert "1      1      1  f.txt" in out
+    assert "1      1      1  g.txt" in out
+    assert "2      2      2  total" in out
 
 
 def test_removals_preview_groups_skipped_hunks_by_reason_and_file(
@@ -156,39 +161,43 @@ def test_removals_preview_groups_skipped_hunks_by_reason_and_file(
     repo.run_git("commit", "-m", "remove old")
     repo.commit_file("f.txt", "keep\n", "remove alpha and beta")
 
-    assert sh.main(["removals", base]) == 0
+    assert sh.main(["removals", base, "--dry-run"]) == 0
 
     out = capsys.readouterr().out
     assert "Skipped removal hunks: 2 commit(s), 2 file(s), 2 hunk(s), 3 line(s)" in out
-    assert (
-        "file existed before the base commit: "
-        "1 commit(s), 1 file(s), 1 hunk(s), 1 line(s)"
-    ) in out
-    assert (
-        "deleted lines come from 2 different commits: "
-        "1 commit(s), 1 file(s), 1 hunk(s), 2 line(s)"
-    ) in out
-    assert "old.txt: 1 commit(s), 1 hunk(s), 1 line(s)" in out
-    assert "f.txt: 1 commit(s), 1 hunk(s), 2 line(s)" in out
+    assert "Skipped removal hunks: file existed before the base commit" in out
+    assert "Skipped removal hunks: deleted lines come from 2 different commits" in out
+    assert "1      1      1  old.txt" in out
+    assert "1      1      2  f.txt" in out
+    assert out.index("Commits:") < out.index("Skipped removal hunks: 2 commit(s)")
 
 
 def test_removals_preview_shows_full_diff_for_replacement_hunk(
     sh, git_repo, capsys
 ) -> None:
-    """A replacement diff touching a deletion is printed in full."""
+    """A replacement hunk touching a deletion is printed first in full."""
     repo = git_repo
-    base = repo.commit_file("f.txt", "one\nkeep\n", "base")
-    repo.commit_file("f.txt", "one\ntwo\nkeep\n", "add lines")
-    repo.commit_file("f.txt", "one\nTWO\nkeep\n", "replace two")
+    base = repo.commit_file(
+        "lines.txt",
+        lines_text().replace("line02\n", "two\n"),
+        "base",
+    )
+    repo.commit_file(
+        "lines.txt",
+        lines_text().replace("line02\n", "TWO\n") + "unrelated added\n",
+        "replace two",
+    )
 
-    assert sh.main(["removals", base]) == 0
+    assert sh.main(["removals", base, "--dry-run"]) == 0
 
     out = capsys.readouterr().out
-    assert "Diffs touching additions or moves (1):" in out
+    assert out.startswith("Diffs touching additions or moves (1):")
     assert "deletion touches addition" in out
-    assert "@@ -1,3 +1,3 @@" in out
+    assert "@@ -1,5 +1,5 @@" in out
     assert "-two" in out
     assert "+TWO" in out
+    assert "unrelated added" not in out
+    assert out.index("Diffs touching additions or moves") < out.index("Commits:")
 
 
 def test_removals_preview_shows_full_diff_for_move_hunk(
@@ -208,7 +217,7 @@ def test_removals_preview_shows_full_diff_for_move_hunk(
     repo.run_git("add", "--", "lines.txt")
     repo.run_git("commit", "-m", "move line")
 
-    assert sh.main(["removals", base]) == 0
+    assert sh.main(["removals", base, "--dry-run"]) == 0
 
     out = capsys.readouterr().out
     assert "Diffs touching additions or moves (1):" in out

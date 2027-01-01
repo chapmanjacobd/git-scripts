@@ -27,7 +27,7 @@ def test_folds_a_pure_deletion_hunk_into_the_earlier_commit(sr, git_repo, capsys
     repo.commit_file("f.txt", "one\nkeep\nthree\nextra\n", "remove added")
     original_head = repo.rev_parse()
 
-    assert sr.main([base, "--apply", "--yes"]) == 0
+    assert sr.main([base, "--yes"]) == 0
 
     assert subjects(repo) == ["base", "add feature"]
     assert repo.file("f.txt").read_text() == "one\nkeep\nthree\nextra\n"
@@ -46,7 +46,7 @@ def test_rewrites_history_across_an_intervening_context_change(sr, git_repo) -> 
     repo.commit_file("f.txt", "a\nb\nADD\nC\nKEEP\n", "change c")
     repo.commit_file("f.txt", "a\nb\nC\nKEEP\n", "remove ADD")
 
-    assert sr.main([base, "--apply", "--yes"]) == 0
+    assert sr.main([base, "--yes"]) == 0
 
     assert subjects(repo) == ["base", "add lines", "change c"]
     assert repo.file("f.txt").read_text() == "a\nb\nC\nKEEP\n"
@@ -66,7 +66,7 @@ def test_erases_a_file_created_and_deleted_inside_the_range(sr, git_repo) -> Non
     repo.run_git("rm", "-q", "gone.txt")
     repo.run_git("commit", "-m", "remove gone")
 
-    assert sr.main([base, "--apply", "--yes"]) == 0
+    assert sr.main([base, "--yes"]) == 0
 
     assert subjects(repo) == ["base", "add keep"]
     assert repo.file("keep.txt").read_text() == "keep\n"
@@ -82,7 +82,7 @@ def test_does_not_fold_deletion_of_a_file_from_before_base(sr, git_repo, capsys)
     repo.run_git("rm", "-q", "old.txt")
     repo.run_git("commit", "-m", "remove old")
 
-    assert sr.main([base, "--apply", "--yes"]) == 0
+    assert sr.main([base, "--yes"]) == 0
 
     assert subjects(repo) == ["base", "remove old"]
     assert not repo.file("old.txt").exists()
@@ -101,7 +101,7 @@ def test_skips_a_deletion_hunk_owned_by_multiple_commits(
     repo.commit_file("f.txt", "keep\nalpha\nbeta\n", "add beta")
     repo.commit_file("f.txt", "keep\n", "remove both")
 
-    assert sr.main([base, "--apply", "--yes"]) == 0
+    assert sr.main([base, "--yes"]) == 0
 
     assert subjects(repo) == ["base", "add alpha", "add beta", "remove both"]
     assert repo.file("f.txt").read_text() == "keep\n"
@@ -117,7 +117,7 @@ def test_does_not_fold_a_replacement_hunk(sr, git_repo, capsys) -> None:
     repo.commit_file("f.txt", "one\ntwo\nkeep\n", "add lines")
     repo.commit_file("f.txt", "one\nTWO\nkeep\n", "replace two")
 
-    assert sr.main([base, "--apply", "--yes"]) == 0
+    assert sr.main([base, "--yes"]) == 0
 
     assert subjects(repo) == ["base", "add lines", "replace two"]
     assert repo.file("f.txt").read_text() == "one\nTWO\nkeep\n"
@@ -126,15 +126,15 @@ def test_does_not_fold_a_replacement_hunk(sr, git_repo, capsys) -> None:
     assert "Skipped" not in out
 
 
-def test_dry_run_is_the_default(sr, git_repo, capsys) -> None:
-    """Without --apply the plan is printed and history is untouched."""
+def test_dry_run_prints_plan_without_rewriting(sr, git_repo, capsys) -> None:
+    """--dry-run prints the plan and leaves history untouched."""
     repo = git_repo
     base = repo.commit_file("f.txt", "one\n", "base")
     repo.commit_file("f.txt", "one\nextra\n", "add extra")
     repo.commit_file("f.txt", "one\nadded\nextra\n", "add added")
     head = repo.commit_file("f.txt", "one\nextra\n", "remove added")
 
-    assert sr.main([base]) == 0
+    assert sr.main([base, "--dry-run"]) == 0
 
     assert repo.rev_parse() == head
     assert subjects(repo) == ["base", "add extra", "add added", "remove added"]
@@ -150,7 +150,7 @@ def test_folds_deletion_of_a_modified_line(sr, git_repo) -> None:
     repo.commit_file("f.txt", "new\nkeep\n", "change old")
     repo.commit_file("f.txt", "keep\n", "remove new")
 
-    assert sr.main([base, "--apply", "--yes"]) == 0
+    assert sr.main([base, "--yes"]) == 0
 
     assert subjects(repo) == ["base", "change old"]
     assert repo.file("f.txt").read_text() == "keep\n"
@@ -170,7 +170,7 @@ def test_folds_repeated_create_and_delete_pairs(sr, git_repo) -> None:
     repo.run_git("rm", "-q", "gone.txt")
     repo.run_git("commit", "-m", "delete gone again")
 
-    assert sr.main([base, "--apply", "--yes"]) == 0
+    assert sr.main([base, "--yes"]) == 0
 
     assert subjects(repo) == ["base", "add keep"]
     assert repo.file("keep.txt").read_text() == "keep\n"
@@ -186,7 +186,7 @@ def test_folds_several_removals_into_the_same_owner(sr, git_repo) -> None:
     repo.commit_file("f.txt", "base\ny\n", "remove x")
     repo.commit_file("f.txt", "base\n", "remove y")
 
-    assert sr.main([base, "--apply", "--yes"]) == 0
+    assert sr.main([base, "--yes"]) == 0
 
     assert subjects(repo) == ["base"]
     assert repo.file("f.txt").read_text() == "base\n"
@@ -203,7 +203,7 @@ def test_requires_a_clean_worktree_before_apply(sr, git_repo, capsys) -> None:
     head = repo.rev_parse()
     repo.file("f.txt").write_text("dirty\n")
 
-    assert sr.main([base, "--apply", "--yes"]) == 1
+    assert sr.main([base, "--yes"]) == 1
 
     assert repo.rev_parse() == head
     assert "worktree has staged or unstaged changes" in capsys.readouterr().err
@@ -220,7 +220,7 @@ def test_refuses_merge_commits_in_the_range(sr, git_repo, capsys) -> None:
     repo.run_git("merge", "--no-ff", "-m", "merge side", "side")
     head = repo.rev_parse()
 
-    assert sr.main([base, "--apply", "--yes"]) == 1
+    assert sr.main([base, "--yes"]) == 1
 
     assert repo.rev_parse() == head
     assert "merge commit" in capsys.readouterr().err

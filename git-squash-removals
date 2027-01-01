@@ -8,11 +8,11 @@ delete lines, blames the deleted lines, and folds each removal back into the
 commit that last introduced them. Whole-file deletions fold back across every
 commit that touched the file when the file was created inside the range.
 
-The default is a report of the proposed rewrite:
+The report is printed first and history is rewritten after confirmation:
 
-    git squash-removals                    # report against @{upstream}
-    git squash-removals BASE               # report against BASE
-    git squash-removals --apply --yes      # rewrite with a backup branch
+    git squash-removals                    # rewrite against @{upstream} after confirmation
+    git squash-removals BASE               # rewrite against BASE after confirmation
+    git squash-removals --yes              # rewrite without prompting
 
 Folded removal hunks disappear from their later commits, and later commits that
 become empty are dropped, much like ``git rebase --autosquash``. The rewritten
@@ -135,16 +135,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="oldest commit to rewrite (default: @{upstream})",
     )
     parser.add_argument(
-        "--apply",
-        "-a",
-        action="store_true",
-        help="rewrite history after printing the plan",
-    )
-    parser.add_argument(
         "--dry-run",
         "-n",
         action="store_true",
-        help="print the plan without rewriting (the default)",
+        help="print the plan without prompting or rewriting",
     )
     parser.add_argument(
         "--sign",
@@ -214,8 +208,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     configure_logging(args.verbose)
-    if args.apply and args.dry_run:
-        parser.error("--apply and --dry-run are mutually exclusive")
     try:
         ensure_repo()
         base = args.base or default_base()
@@ -223,8 +215,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print_plan(plan, verbose=args.verbose)
         if not plan.folds:
             return 0
-        if args.dry_run or not args.apply:
-            print("Dry run; no changes made. Pass --apply to rewrite.")
+        if args.dry_run:
+            print("Dry run; no changes made.")
             return 0
         if not args.yes and not confirm():
             print("Aborted; nothing changed.")

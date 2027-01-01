@@ -685,43 +685,58 @@ def find_problematic_diffs(
     commits: Sequence[Commit],
     diffs: dict[str, CommitDiff],
 ) -> list[ProblematicDiff]:
-    """Find full diffs whose deletions touch additions or moved lines."""
+    """Find full diffs whose deletion hunks touch additions or moved lines."""
     problematic: list[ProblematicDiff] = []
     for commit in commits:
         for file_diff in diffs[commit.sha].files:
             if file_diff.restricted:
                 continue
             hunks = file_diff.hunks
+            selected: set[int] = set()
             reasons: set[str] = set()
-            for hunk in hunks:
+            for index, hunk in enumerate(hunks):
                 if not hunk.deleted_lines:
                     continue
                 deleted_runs = {run for run in hunk.line_runs("-") if run}
                 added_runs = {run for run in hunk.line_runs("+") if run}
                 if hunk.has_additions:
+                    selected.add(index)
                     if deleted_runs & added_runs:
                         reasons.add("deletion touches move")
                     else:
                         reasons.add("deletion touches addition")
                     continue
-                other_added: set[tuple[str, ...]] = set()
-                touches_addition = False
-                for other in hunks:
-                    if other is hunk or not other.has_additions:
+                move_indices: set[int] = set()
+                touch_indices: set[int] = set()
+                for other_index, other in enumerate(hunks):
+                    if other_index == index or not other.has_additions:
                         continue
-                    other_added.update(run for run in other.line_runs("+") if run)
-                    if ranges_overlap(
+                    other_added = {run for run in other.line_runs("+") if run}
+                    if deleted_runs & other_added:
+                        move_indices.add(other_index)
+                    elif ranges_overlap(
                         [hunk.change_old_range],
                         [other.change_old_range],
                     ):
-                        touches_addition = True
-                if deleted_runs & other_added:
+                        touch_indices.add(other_index)
+                if move_indices:
                     reasons.add("deletion touches move")
-                elif touches_addition:
+                    selected.add(index)
+                    selected.update(move_indices)
+                elif touch_indices:
                     reasons.add("deletion touches addition")
+                    selected.add(index)
+                    selected.update(touch_indices)
             if reasons:
+                selected_hunks = [hunks[index] for index in sorted(selected)]
+                raw = file_diff.header + "".join(hunk.text for hunk in selected_hunks)
                 problematic.append(
-                    ProblematicDiff(commit, file_diff.path, tuple(sorted(reasons)), file_diff.raw)
+                    ProblematicDiff(
+                        commit,
+                        file_diff.path,
+                        tuple(sorted(reasons)),
+                        raw,
+                    )
                 )
     return problematic
 
@@ -747,110 +762,155 @@ def summary_counts(
     )
 
 
-def file_counts(commits: set[str], hunks: int, lines: int) -> str:
-    """Format per-file counts for a section group."""
-    return f"{len(commits)} commit(s), {hunks} hunk(s), {lines} line(s)"
+def format_count_table(
+    rows: Sequence[tuple[set[str], int, int, str]],
+    total: tuple[set[str], int, int, str],
+) -> list[str]:
+    """Format a per-file count table with a total row."""
+    headers = ("commits", "hunks", "lines", "path")
+    data = [
+        [str(len(commits)), str(hunks), str(lines), path]
+        for commits, hunks, lines, path in rows
+    ]
+    total_row = [
+        str(len(total[0])),
+        str(total[1]),
+        str(total[2]),
+        total[3],
+    ]
+    widths = [
+        max(
+            len(headers[column]),
+            *(len(row[column]) for row in [*data, total_row]),
+        )
+        for column in range(len(headers))
+    ]
+    lines = [
+        (
+            f"  {headers[0]:>{widths[0]}}  {headers[1]:>{widths[1]}}"
+            f"  {headers[2]:>{widths[2]}}  {headers[3]}"
+        )
+    ]
+    for row in [*data, total_row]:
+        lines.append(
+            f"  {row[0]:>{widths[0]}}  {row[1]:>{widths[1]}}"
+            f"  {row[2]:>{widths[2]}}  {row[3]}"
+        )
+    return lines
 
 
 def print_plan(plan: Plan, *, verbose: int = 0) -> None:
     """Print the report and proposed rewrite."""
-    if not plan.folds:
-        print("No later removal hunks to fold.")
-    else:
-        source_commits = {fold.source.sha for fold in plan.folds}
-        files = {fold.path for fold in plan.folds}
-        lines = sum(fold.deleted_count for fold in plan.folds)
-        print(
-            "Removal hunks: "
-            + summary_counts(source_commits, files, len(plan.folds), lines)
-        )
-        for index, fold in enumerate(plan.folds, start=1):
-            if fold.kind == "file":
-                print(
-                    f"  r{index}  {fold.source.short} {fold.source.subject}"
-                    f" -> {fold.owner.short} {fold.owner.subject}"
-                )
-                print(
-                    f"      delete {fold.path} (rewrites {len(fold.rewritten)} earlier commit(s))"
-                )
-                continue
-            print(
-                f"  r{index}  {fold.source.short} {fold.source.subject}"
-                f" -> {fold.owner.short} {fold.owner.subject}"
-            )
-            print(
-                f"      {fold.path} {fold.hunk.display_header if fold.hunk else ''}"
-                f"  ({fold.deleted_count} line(s))"
-            )
-            if verbose:
-                for line in (fold.hunk.body if fold.hunk else "").splitlines():
-                    if line.startswith("-"):
-                        print(f"          {line}")
+    del verbose
+    lines: list[str] = []
 
-        print()
-        print("Removal hunks by file:")
-        for path in sorted(files):
-            group = [fold for fold in plan.folds if fold.path == path]
-            print(
-                f"  {path}  "
-                + file_counts(
-                    {fold.source.sha for fold in group},
-                    len(group),
-                    sum(fold.deleted_count for fold in group),
-                )
-            )
+    def add_section(section: list[str]) -> None:
+        if not section:
+            return
+        if lines:
+            lines.append("")
+        lines.extend(section)
 
     if plan.problematic:
-        print()
-        print(f"Diffs touching additions or moves ({len(plan.problematic)}):")
+        section = [f"Diffs touching additions or moves ({len(plan.problematic)}):"]
         for item in plan.problematic:
             reasons = ", ".join(item.reasons)
-            print(
+            section.append(
                 f"  {item.commit.short} {item.commit.subject}"
                 f" {item.path} ({reasons})"
             )
             for line in item.raw.rstrip("\n").splitlines():
-                print(f"    {line}")
+                section.append(f"    {line}")
+        add_section(section)
+
+    removal: list[str] = []
+    if not plan.folds:
+        removal.append("No later removal hunks to fold.")
+    else:
+        source_commits = {fold.source.sha for fold in plan.folds}
+        files = {fold.path for fold in plan.folds}
+        deleted_lines = sum(fold.deleted_count for fold in plan.folds)
+        removal.append(
+            "Removal hunks: "
+            + summary_counts(source_commits, files, len(plan.folds), deleted_lines)
+        )
+
+    if plan.commits:
+        log = git(
+            [
+                "log",
+                "--oneline",
+                "--decorate",
+                "--first-parent",
+                "--no-color",
+                f"{plan.base.sha}..{plan.head.sha}",
+            ],
+            check=False,
+        )
+        if log.returncode == 0 and log.stdout.strip():
+            removal.append("Commits:")
+            removal.extend(f"  {line}" for line in log.stdout.splitlines())
+
+    if plan.folds:
+        by_file: dict[str, list[Fold]] = defaultdict(list)
+        for fold in plan.folds:
+            by_file[fold.path].append(fold)
+        rows = [
+            (
+                {fold.source.sha for fold in by_file[path]},
+                len(by_file[path]),
+                sum(fold.deleted_count for fold in by_file[path]),
+                path,
+            )
+            for path in sorted(by_file)
+        ]
+        total = (
+            {fold.source.sha for fold in plan.folds},
+            len(plan.folds),
+            sum(fold.deleted_count for fold in plan.folds),
+            "total",
+        )
+        removal.append("Removal hunks by file:")
+        removal.extend(format_count_table(rows, total))
+    add_section(removal)
 
     if plan.skipped:
-        print()
         skipped = plan.skipped
         skip_commits = {skip.source.sha for skip in skipped}
         skip_files = {skip.path for skip in skipped}
         skip_lines = sum(skip.deleted_count for skip in skipped)
-        print(
+        section = [
             "Skipped removal hunks: "
             + summary_counts(skip_commits, skip_files, len(skipped), skip_lines)
-        )
+        ]
         by_reason: dict[str, list[Skip]] = defaultdict(list)
         for skip in skipped:
             by_reason[skip.reason].append(skip)
         for reason in sorted(by_reason):
             group = by_reason[reason]
-            print(
-                f"  {reason}: "
-                + summary_counts(
-                    {skip.source.sha for skip in group},
-                    {skip.path for skip in group},
-                    len(group),
-                    sum(skip.deleted_count for skip in group),
-                )
-            )
+            section.append(f"Skipped removal hunks: {reason}")
             by_path: dict[str, list[Skip]] = defaultdict(list)
             for skip in group:
                 by_path[skip.path].append(skip)
-            for path in sorted(by_path):
-                path_group = by_path[path]
-                print(
-                    f"    {path}: "
-                    + file_counts(
-                        {skip.source.sha for skip in path_group},
-                        len(path_group),
-                        sum(skip.deleted_count for skip in path_group),
-                    )
+            rows = [
+                (
+                    {skip.source.sha for skip in by_path[path]},
+                    len(by_path[path]),
+                    sum(skip.deleted_count for skip in by_path[path]),
+                    path,
                 )
-                for skip in path_group:
-                    print(f"      {skip.source.short} {skip.header}")
+                for path in sorted(by_path)
+            ]
+            total = (
+                {skip.source.sha for skip in group},
+                len(group),
+                sum(skip.deleted_count for skip in group),
+                "total",
+            )
+            section.extend(format_count_table(rows, total))
+        add_section(section)
+
+    print("\n".join(lines))
 
 
 @contextmanager

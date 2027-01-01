@@ -12,11 +12,11 @@ Strategies:
 For ``touching`` and ``moves`` the optional REV is the target commit
 (default: HEAD). For ``removals`` it is the base commit (default: @{upstream}).
 
-The default is a dry-run report:
+The plan is printed first and history is rewritten after confirmation:
 
     git squash-hunks touching HEAD~2
-    git squash-hunks moves HEAD~3 --apply --yes
-    git squash-hunks removals main --apply --yes
+    git squash-hunks moves HEAD~3 --yes
+    git squash-hunks removals main --yes
 """
 
 from __future__ import annotations
@@ -169,16 +169,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="target commit (touching/moves) or base commit (removals)",
     )
     parser.add_argument(
-        "--apply",
-        "-a",
-        action="store_true",
-        help="rewrite history after printing the plan",
-    )
-    parser.add_argument(
         "--dry-run",
         "-n",
         action="store_true",
-        help="print the plan without rewriting (the default)",
+        help="print the plan without prompting or rewriting",
     )
     parser.add_argument(
         "--sign",
@@ -248,8 +242,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     configure_logging(args.verbose)
-    if args.apply and args.dry_run:
-        parser.error("--apply and --dry-run are mutually exclusive")
     try:
         ensure_repo()
         if args.strategy == "removals":
@@ -266,8 +258,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             has_work = print_forward_plan(plan, args.strategy)
         if not has_work:
             return 0
-        if args.dry_run or not args.apply:
-            print("Dry run; no changes made. Pass --apply to rewrite.")
+        if args.dry_run:
+            print("Dry run; no changes made.")
             return 0
         if not args.yes and not confirm():
             print("Aborted; nothing changed.")
