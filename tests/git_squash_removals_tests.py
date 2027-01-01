@@ -107,7 +107,7 @@ def test_skips_a_deletion_hunk_owned_by_multiple_commits(
     assert repo.file("f.txt").read_text() == "keep\n"
     out = capsys.readouterr().out
     assert "No later removal hunks to fold." in out
-    assert "deleted lines come from 2 different commits" in out
+    assert "deleted lines were introduced by 2 different commits" in out
 
 
 def test_does_not_fold_a_replacement_hunk(sr, git_repo, capsys) -> None:

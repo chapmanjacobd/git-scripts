@@ -640,7 +640,7 @@ def build_plan(base_revision: str, *, target_owner: str | None = None) -> Plan:
                             commit,
                             file_diff.path,
                             hunk.display_header,
-                            f"deleted lines come from {len(unique)} different commits",
+                            f"deleted lines were introduced by {len(unique)} different commits",
                             len(hunk.deleted_lines),
                         )
                     )
@@ -677,15 +677,21 @@ def build_plan(base_revision: str, *, target_owner: str | None = None) -> Plan:
     for fold in folds:
         if fold.kind == "hunk":
             folds_by_owner[fold.owner.sha].append(fold)
-    problematic = find_problematic_diffs(commits, diffs)
+    folded_keys = {
+        (fold.source.sha, fold.path, fold.hunk.header.strip())
+        for fold in folds
+        if fold.hunk is not None
+    }
+    problematic = find_problematic_diffs(commits, diffs, folded_keys)
     return Plan(base, head, commits, diffs, folds, skipped, folds_by_owner, problematic)
 
 
 def find_problematic_diffs(
     commits: Sequence[Commit],
     diffs: dict[str, CommitDiff],
+    folded_keys: set[tuple[str, str, str]],
 ) -> list[ProblematicDiff]:
-    """Find full diffs whose deletion hunks touch additions or moved lines."""
+    """Find diffs where a folded removal hunk touches additions or moves."""
     problematic: list[ProblematicDiff] = []
     for commit in commits:
         for file_diff in diffs[commit.sha].files:
@@ -695,17 +701,10 @@ def find_problematic_diffs(
             selected: set[int] = set()
             reasons: set[str] = set()
             for index, hunk in enumerate(hunks):
-                if not hunk.deleted_lines:
+                key = (commit.sha, file_diff.path, hunk.header.strip())
+                if key not in folded_keys or not hunk.is_pure_removal:
                     continue
                 deleted_runs = {run for run in hunk.line_runs("-") if run}
-                added_runs = {run for run in hunk.line_runs("+") if run}
-                if hunk.has_additions:
-                    selected.add(index)
-                    if deleted_runs & added_runs:
-                        reasons.add("deletion touches move")
-                    else:
-                        reasons.add("deletion touches addition")
-                    continue
                 move_indices: set[int] = set()
                 touch_indices: set[int] = set()
                 for other_index, other in enumerate(hunks):
@@ -762,18 +761,27 @@ def summary_counts(
     )
 
 
+def commit_cell(commits: set[str]) -> str:
+    """Show the short hash for a lone commit, otherwise the commit count."""
+    if len(commits) == 1:
+        return next(iter(commits))[:SHORT_SHA_LEN]
+    return str(len(commits))
+
+
 def format_count_table(
     rows: Sequence[tuple[set[str], int, int, str]],
     total: tuple[set[str], int, int, str],
+    *,
+    indent: str = "  ",
 ) -> list[str]:
     """Format a per-file count table with a total row."""
     headers = ("commits", "hunks", "lines", "path")
     data = [
-        [str(len(commits)), str(hunks), str(lines), path]
+        [commit_cell(commits), str(hunks), str(lines), path]
         for commits, hunks, lines, path in rows
     ]
     total_row = [
-        str(len(total[0])),
+        commit_cell(total[0]),
         str(total[1]),
         str(total[2]),
         total[3],
@@ -787,13 +795,13 @@ def format_count_table(
     ]
     lines = [
         (
-            f"  {headers[0]:>{widths[0]}}  {headers[1]:>{widths[1]}}"
+            f"{indent}{headers[0]:>{widths[0]}}  {headers[1]:>{widths[1]}}"
             f"  {headers[2]:>{widths[2]}}  {headers[3]}"
         )
     ]
     for row in [*data, total_row]:
         lines.append(
-            f"  {row[0]:>{widths[0]}}  {row[1]:>{widths[1]}}"
+            f"{indent}{row[0]:>{widths[0]}}  {row[1]:>{widths[1]}}"
             f"  {row[2]:>{widths[2]}}  {row[3]}"
         )
     return lines
@@ -824,10 +832,10 @@ def print_plan(plan: Plan, *, verbose: int = 0) -> None:
         add_section(section)
 
     removal: list[str] = []
+    source_commits = {fold.source.sha for fold in plan.folds}
     if not plan.folds:
         removal.append("No later removal hunks to fold.")
     else:
-        source_commits = {fold.source.sha for fold in plan.folds}
         files = {fold.path for fold in plan.folds}
         deleted_lines = sum(fold.deleted_count for fold in plan.folds)
         removal.append(
@@ -835,7 +843,7 @@ def print_plan(plan: Plan, *, verbose: int = 0) -> None:
             + summary_counts(source_commits, files, len(plan.folds), deleted_lines)
         )
 
-    if plan.commits:
+    if source_commits:
         log = git(
             [
                 "log",
@@ -847,9 +855,15 @@ def print_plan(plan: Plan, *, verbose: int = 0) -> None:
             ],
             check=False,
         )
-        if log.returncode == 0 and log.stdout.strip():
+        commit_lines = []
+        if log.returncode == 0:
+            for line in log.stdout.splitlines():
+                token = line.split(maxsplit=1)[0] if line else ""
+                if token and any(sha.startswith(token) for sha in source_commits):
+                    commit_lines.append(line)
+        if commit_lines:
             removal.append("Commits:")
-            removal.extend(f"  {line}" for line in log.stdout.splitlines())
+            removal.extend(f"  {line}" for line in commit_lines)
 
     if plan.folds:
         by_file: dict[str, list[Fold]] = defaultdict(list)
@@ -888,7 +902,7 @@ def print_plan(plan: Plan, *, verbose: int = 0) -> None:
             by_reason[skip.reason].append(skip)
         for reason in sorted(by_reason):
             group = by_reason[reason]
-            section.append(f"Skipped removal hunks: {reason}")
+            section.append(f"  {reason}:")
             by_path: dict[str, list[Skip]] = defaultdict(list)
             for skip in group:
                 by_path[skip.path].append(skip)
@@ -907,7 +921,7 @@ def print_plan(plan: Plan, *, verbose: int = 0) -> None:
                 sum(skip.deleted_count for skip in group),
                 "total",
             )
-            section.extend(format_count_table(rows, total))
+            section.extend(format_count_table(rows, total, indent="    "))
         add_section(section)
 
     print("\n".join(lines))

@@ -131,8 +131,8 @@ def test_removals_preview_summarizes_totals_and_groups_by_file(
     base = repo.commit_file("base.txt", "base\n", "base")
     repo.commit_file("f.txt", "f-base\nf-added\n", "add f")
     repo.commit_file("g.txt", "g-base\ng-added\n", "add g")
-    repo.commit_file("f.txt", "f-base\n", "remove f")
-    repo.commit_file("g.txt", "g-base\n", "remove g")
+    remove_f = repo.commit_file("f.txt", "f-base\n", "remove f")
+    remove_g = repo.commit_file("g.txt", "g-base\n", "remove g")
 
     assert sh.main(["removals", base, "--dry-run"]) == 0
 
@@ -141,10 +141,12 @@ def test_removals_preview_summarizes_totals_and_groups_by_file(
     assert "Commits:" in out
     assert "remove f" in out
     assert "remove g" in out
+    assert "add f" not in out
+    assert "add g" not in out
     assert "Removal hunks by file:" in out
     assert "commits  hunks  lines  path" in out
-    assert "1      1      1  f.txt" in out
-    assert "1      1      1  g.txt" in out
+    assert f"{remove_f[:7]}      1      1  f.txt" in out
+    assert f"{remove_g[:7]}      1      1  g.txt" in out
     assert "2      2      2  total" in out
 
 
@@ -159,23 +161,26 @@ def test_removals_preview_groups_skipped_hunks_by_reason_and_file(
     repo.commit_file("f.txt", "keep\nalpha\nbeta\n", "add beta")
     repo.run_git("rm", "-q", "old.txt")
     repo.run_git("commit", "-m", "remove old")
-    repo.commit_file("f.txt", "keep\n", "remove alpha and beta")
+    remove_old = repo.rev_parse()
+    remove_both = repo.commit_file("f.txt", "keep\n", "remove alpha and beta")
 
     assert sh.main(["removals", base, "--dry-run"]) == 0
 
     out = capsys.readouterr().out
+    assert "Commits:" not in out
     assert "Skipped removal hunks: 2 commit(s), 2 file(s), 2 hunk(s), 3 line(s)" in out
-    assert "Skipped removal hunks: file existed before the base commit" in out
-    assert "Skipped removal hunks: deleted lines come from 2 different commits" in out
-    assert "1      1      1  old.txt" in out
-    assert "1      1      2  f.txt" in out
-    assert out.index("Commits:") < out.index("Skipped removal hunks: 2 commit(s)")
+    assert out.count("Skipped removal hunks:") == 1
+    assert "file existed before the base commit:" in out
+    assert "deleted lines were introduced by 2 different commits:" in out
+    assert f"{remove_old[:7]}      1      1  old.txt" in out
+    assert f"{remove_both[:7]}      1      2  f.txt" in out
+    assert f"{remove_both[:7]}      1      2  total" in out
 
 
-def test_removals_preview_shows_full_diff_for_replacement_hunk(
+def test_removals_preview_ignores_non_candidate_replacement_hunk(
     sh, git_repo, capsys
 ) -> None:
-    """A replacement hunk touching a deletion is printed first in full."""
+    """Replacement hunks that are not removal candidates are not shown."""
     repo = git_repo
     base = repo.commit_file(
         "lines.txt",
@@ -191,36 +196,53 @@ def test_removals_preview_shows_full_diff_for_replacement_hunk(
     assert sh.main(["removals", base, "--dry-run"]) == 0
 
     out = capsys.readouterr().out
-    assert out.startswith("Diffs touching additions or moves (1):")
-    assert "deletion touches addition" in out
-    assert "@@ -1,5 +1,5 @@" in out
-    assert "-two" in out
-    assert "+TWO" in out
-    assert "unrelated added" not in out
-    assert out.index("Diffs touching additions or moves") < out.index("Commits:")
+    assert "Diffs touching additions or moves" not in out
+    assert "Commits:" not in out
 
 
-def test_removals_preview_shows_full_diff_for_move_hunk(
+def test_removals_preview_shows_full_diff_for_relevant_move_hunk(
     sh, git_repo, capsys
 ) -> None:
-    """A deletion whose lines are added back elsewhere is shown in full."""
+    """A relevant move shows its candidate hunk and only related additions."""
     repo = git_repo
-    base = repo.commit_file(
+    base = repo.commit_file("lines.txt", lines_text(30), "base")
+    repo.commit_file(
         "lines.txt",
-        lines_text().replace("line02\n", "line02 moved\n"),
-        "base",
+        lines_text(30).replace("line02\n", "line02 moved\n"),
+        "replace line",
     )
-    repo.file("lines.txt").write_text(
-        "line01\n" + "".join(f"line{number:02d}\n" for number in range(3, 21))
-        + "line02 moved\n"
-    )
+    lines = lines_text(30).splitlines(keepends=True)
+    lines[1] = "line02 moved\n"
+    lines.pop(1)
+    lines.insert(15, "unrelated added\n")
+    lines.append("line02 moved\n")
+    repo.file("lines.txt").write_text("".join(lines))
     repo.run_git("add", "--", "lines.txt")
     repo.run_git("commit", "-m", "move line")
 
     assert sh.main(["removals", base, "--dry-run"]) == 0
 
     out = capsys.readouterr().out
-    assert "Diffs touching additions or moves (1):" in out
+    assert out.startswith("Diffs touching additions or moves (1):")
     assert "deletion touches move" in out
+    assert "deletion touches addition" not in out
     assert "-line02 moved" in out
     assert "+line02 moved" in out
+    assert "unrelated added" not in out
+
+def test_removals_preview_ignores_skipped_move_hunk(sh, git_repo, capsys) -> None:
+    """Skipped deletion candidates are not shown in the review diffs."""
+    repo = git_repo
+    lines = lines_text(30).splitlines(keepends=True)
+    lines[1] = "line02 moved\n"
+    base = repo.commit_file("lines.txt", "".join(lines), "base")
+    lines.pop(1)
+    lines.append("line02 moved\n")
+    repo.file("lines.txt").write_text("".join(lines))
+    repo.run_git("add", "--", "lines.txt")
+    repo.run_git("commit", "-m", "move pre-base line")
+
+    assert sh.main(["removals", base, "--dry-run"]) == 0
+
+    out = capsys.readouterr().out
+    assert "Diffs touching additions or moves" not in out
