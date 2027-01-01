@@ -1,6 +1,3 @@
-#!/usr/bin/env python3
-# 0BSD (BSD Zero Clause)
-
 """Shared hunk-level history rewriting helpers.
 
 The removal-folding engine used by ``git-squash-removals`` and ``git-review``
@@ -23,6 +20,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 SHORT_SHA_LEN = 7
+LINE_MARGIN = 4
 HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 IDENTITY_RE = re.compile(r"^(.*) <([^>]*)> (-?\d+ [+-]\d{4})$")
 BLAME_RE = re.compile(r"^([0-9a-f]{40}) (\d+) (\d+)(?: \d+)?$")
@@ -79,13 +77,46 @@ class DiffHunk:
     new_start: int
     new_len: int
     deleted_lines: list[int] = field(default_factory=list)
+    changed_old_lines: list[int] = field(default_factory=list)
     has_additions: bool = False
     folded: bool = False
+    selected: bool = False
 
     @property
     def text(self) -> str:
         """Return the hunk as a patch fragment."""
         return self.header + self.body
+
+    @property
+    def old_end(self) -> int:
+        """Return the last changed old-side line for overlap comparisons."""
+        if self.changed_old_lines:
+            return max(self.changed_old_lines)
+        return self.old_start + max(self.old_len - 1, 0)
+
+    @property
+    def change_old_range(self) -> tuple[int, int]:
+        """Return the old-side line range covered by this hunk's edits."""
+        if self.changed_old_lines:
+            return min(self.changed_old_lines), max(self.changed_old_lines)
+        return self.old_start, self.old_start + max(self.old_len - 1, 0)
+
+    def line_runs(self, prefix: str) -> list[tuple[str, ...]]:
+        """Return runs of changed lines (without the prefix) from the body."""
+        runs: list[tuple[str, ...]] = []
+        current: list[str] = []
+        for line in self.body.splitlines(keepends=True):
+            if line.startswith(prefix):
+                current.append(line[1:])
+            elif line.startswith("\\"):
+                continue
+            else:
+                if current:
+                    runs.append(tuple(current))
+                    current = []
+        if current:
+            runs.append(tuple(current))
+        return runs
 
     @property
     def is_pure_removal(self) -> bool:
@@ -369,25 +400,29 @@ def parse_diff_hunks(text: str) -> list[FileDiff]:
             new_len = int(match.group(4)) if match.group(4) is not None else 1
             old_line = old_start
             deleted_lines: list[int] = []
+            changed_old_lines: list[int] = []
             has_additions = False
             for body_line in body.splitlines(keepends=True):
                 if body_line.startswith(" "):
                     old_line += 1
                 elif body_line.startswith("-"):
                     deleted_lines.append(old_line)
+                    changed_old_lines.append(old_line)
                     old_line += 1
                 elif body_line.startswith("+"):
                     has_additions = True
+                    changed_old_lines.append(max(old_line - 1, 0))
             hunks.append(
                 DiffHunk(
-                    hunk_block[0],
-                    body,
-                    old_start,
-                    old_len,
-                    new_start,
-                    new_len,
-                    deleted_lines,
-                    has_additions,
+                    header=hunk_block[0],
+                    body=body,
+                    old_start=old_start,
+                    old_len=old_len,
+                    new_start=new_start,
+                    new_len=new_len,
+                    deleted_lines=deleted_lines,
+                    changed_old_lines=changed_old_lines,
+                    has_additions=has_additions,
                 )
             )
         files.append(
@@ -867,9 +902,17 @@ def merge_text_file(commit: Commit, file_diff: FileDiff, env: dict[str, str]) ->
     update_index_entry(path, mode, new_blob, env)
 
 
-def create_commit(commit: Commit, tree: str, parent: str, *, sign_mode: str) -> str:
+def create_commit(
+    commit: Commit,
+    tree: str,
+    parent: str | None,
+    *,
+    sign_mode: str,
+) -> str:
     """Create a rewritten commit with *commit*'s metadata."""
-    args = ["commit-tree", tree, "-p", parent]
+    args = ["commit-tree", tree]
+    if parent is not None:
+        args.extend(["-p", parent])
     should_sign = sign_mode == "all" or (sign_mode == "auto" and commit.signed)
     if should_sign:
         args.append("-S")
@@ -924,6 +967,366 @@ def build_new_history(plan: Plan, *, sign_mode: str = "auto") -> RewriteResult:
     if previous_tree != plan.head.tree:
         raise SquashError("rewritten tree does not match the original HEAD tree")
     return RewriteResult(previous_sha, previous_tree, outcomes)
+
+
+@dataclass
+class MovedHunk:
+    """A later hunk selected to move into an earlier commit."""
+
+    source: str
+    source_subject: str
+    path: str
+    header: str
+    body: str
+
+
+@dataclass
+class LaterOutcome:
+    """What happens to a later commit after a forward hunk squash."""
+
+    sha: str
+    subject: str
+    new_sha: str | None
+
+
+@dataclass
+class SquashResult:
+    """The rewritten history built for a forward hunk squash."""
+
+    target: str
+    new_target: str
+    new_head: str
+    moved: list[MovedHunk]
+    later: list[LaterOutcome]
+
+
+@dataclass
+class SquashPlan:
+    """Later hunks selected to move into a target commit."""
+
+    target: Commit
+    parent: str | None
+    later: list[CommitDiff]
+
+
+def diff_line_ranges(old: str, new: str) -> dict[str, list[tuple[int, int]]]:
+    """Return old-side line ranges changed by *old*..*new* for each path."""
+    result = git(
+        ["diff", "--unified=0", "--no-color", "--no-ext-diff", old, new],
+        check=False,
+    )
+    if result.returncode != 0:
+        return {}
+    ranges: dict[str, list[tuple[int, int]]] = {}
+    path: str | None = None
+    headers = False
+    for line in result.stdout.splitlines():
+        if line.startswith("diff --git "):
+            headers = True
+            path = None
+        elif headers and line.startswith("--- "):
+            old_path = line[4:]
+            path = None if old_path == "/dev/null" else parse_diff_path(old_path)
+        elif headers and line.startswith("+++ "):
+            headers = False
+            new_path = line[4:]
+            if path is None and new_path != "/dev/null":
+                path = parse_diff_path(new_path)
+        elif line.startswith("@@ ") and path is not None:
+            match = HUNK_RE.match(line)
+            if not match:
+                continue
+            start = int(match.group(1))
+            count = int(match.group(2)) if match.group(2) is not None else 1
+            ranges.setdefault(path, []).append((start, start + max(count - 1, 0)))
+    return ranges
+
+
+def ranges_overlap(
+    left: Sequence[tuple[int, int]],
+    right: Sequence[tuple[int, int]],
+) -> bool:
+    """Return whether any two line ranges come within the context margin."""
+    return any(
+        left_start - LINE_MARGIN <= right_end and right_start - LINE_MARGIN <= left_end
+        for left_start, left_end in left
+        for right_start, right_end in right
+    )
+
+
+def first_parent_of(sha: str) -> str | None:
+    """Return the first parent of *sha*, or None for a root commit."""
+    fields = git(["rev-list", "--parents", "-n", "1", sha]).stdout.split()
+    return fields[1] if len(fields) > 1 else None
+
+
+def touching_commits(root: str, target: str, changed_from: str, changed_to: str) -> list[str]:
+    """List commits after *target* touching lines changed in the given range."""
+    set_root(root)
+    edited = diff_line_ranges(changed_from, changed_to)
+    if not edited:
+        return []
+    commits = git(["rev-list", "--reverse", f"{target}..HEAD"]).stdout.split()
+    touching: list[str] = []
+    for sha in commits:
+        parent = first_parent_of(sha)
+        if parent is None:
+            continue
+        touched = diff_line_ranges(parent, sha)
+        if any(ranges_overlap(edited.get(path, []), ranges) for path, ranges in touched.items()):
+            touching.append(sha)
+    return touching
+
+
+def first_parent_commits_after(target: str) -> list[str]:
+    """Return linear commits after *target*, refusing merge history."""
+    later_shas = git(["rev-list", "--reverse", f"{target}..HEAD"]).stdout.split()
+    first_parent_shas = git(
+        ["rev-list", "--first-parent", "--reverse", f"{target}..HEAD"]
+    ).stdout.split()
+    if later_shas != first_parent_shas:
+        raise SquashError("cannot squash hunks across merge commits")
+    return later_shas
+
+
+def build_squash_plan(target_sha: str) -> SquashPlan:
+    """Select later hunks whose old lines overlap the target commit's changes."""
+    target = read_commit(target_sha)
+    parent = target.parent
+    parent_ref = parent
+    if parent_ref is None:
+        result = git(["hash-object", "-t", "tree", "/dev/null"])
+        if result.returncode != 0:
+            raise SquashError(result.stderr.strip() or "cannot inspect the root commit")
+        parent_ref = result.stdout.strip()
+    target_ranges = diff_line_ranges(parent_ref, target.sha)
+    later: list[CommitDiff] = []
+    for sha in first_parent_commits_after(target.sha):
+        commit = read_commit(sha)
+        files = commit_diff(commit).files
+        for file_diff in files:
+            if file_diff.restricted:
+                continue
+            ranges = target_ranges.get(file_diff.path)
+            if not ranges:
+                continue
+            for hunk in file_diff.hunks:
+                if ranges_overlap(ranges, [hunk.change_old_range]):
+                    hunk.selected = True
+        later.append(CommitDiff(commit, files))
+    return SquashPlan(target, parent, later)
+
+
+def build_move_plan(target_sha: str) -> SquashPlan:
+    """Select later exact moved line blocks owned by the target commit.
+
+    A move is a deletion hunk whose removed lines all blame to the target and
+    an addition hunk in the same file and commit containing the identical line
+    block. Mixed hunks are accepted only when their only deleted and added
+    blocks are identical. Ambiguous duplicate blocks are left alone.
+    """
+    target = read_commit(target_sha)
+    later: list[CommitDiff] = []
+    for sha in first_parent_commits_after(target.sha):
+        commit = read_commit(sha)
+        files = commit_diff(commit).files
+        for file_diff in files:
+            if file_diff.restricted:
+                continue
+            deletions: list[tuple[DiffHunk, tuple[str, ...]]] = []
+            additions: list[tuple[DiffHunk, tuple[str, ...]]] = []
+            for hunk in file_diff.hunks:
+                deleted_runs = hunk.line_runs("-")
+                added_runs = hunk.line_runs("+")
+                if not deleted_runs and not added_runs:
+                    continue
+                owners: set[str] = set()
+                if hunk.deleted_lines:
+                    blamed = blame_lines(commit.parent or "", file_diff.path, hunk.deleted_lines)
+                    owners = {owner for owner, _line in blamed}
+                if deleted_runs and added_runs:
+                    if (
+                        owners == {target.sha}
+                        and len(deleted_runs) == 1
+                        and len(added_runs) == 1
+                        and deleted_runs[0] == added_runs[0]
+                    ):
+                        hunk.selected = True
+                    continue
+                if hunk.is_pure_removal and owners == {target.sha}:
+                    if len(deleted_runs) == 1:
+                        deletions.append((hunk, deleted_runs[0]))
+                    continue
+                if added_runs and not deleted_runs and len(added_runs) == 1:
+                    additions.append((hunk, added_runs[0]))
+
+            del_counts: dict[tuple[str, ...], int] = defaultdict(int)
+            add_counts: dict[tuple[str, ...], int] = defaultdict(int)
+            for _hunk, block in deletions:
+                del_counts[block] += 1
+            for _hunk, block in additions:
+                add_counts[block] += 1
+            for deletion_hunk, block in deletions:
+                if del_counts[block] != 1 or add_counts[block] != 1:
+                    continue
+                addition_hunk = next(h for h, b in additions if b == block)
+                deletion_hunk.selected = True
+                addition_hunk.selected = True
+        later.append(CommitDiff(commit, files))
+    return SquashPlan(target, target.parent, later)
+
+
+def plan_selected_hunks(plan: SquashPlan) -> list[MovedHunk]:
+    """Return selected hunks in commit order for previewing."""
+    moved: list[MovedHunk] = []
+    for commit_diff in plan.later:
+        commit = commit_diff.commit
+        for file_diff in commit_diff.files:
+            if file_diff.restricted:
+                continue
+            for hunk in file_diff.hunks:
+                if hunk.selected:
+                    moved.append(
+                        MovedHunk(
+                            commit.sha,
+                            commit.subject,
+                            file_diff.path,
+                            hunk.header,
+                            hunk.body,
+                        )
+                    )
+    return moved
+
+
+def run_index_apply(
+    args: Sequence[str],
+    patch: str,
+    env: dict[str, str],
+) -> subprocess.CompletedProcess[str]:
+    """Apply *patch* to the temporary index."""
+    return git(
+        ["apply", "--cached", *args, "--whitespace=nowarn", "-"],
+        input_text=patch,
+        env=env,
+        check=False,
+    )
+
+
+def replace_index_header(header: str, old_blob: str, new_blob: str, mode: str) -> str:
+    """Rewrite a file header's index line for a partial patch."""
+    line = f"index {old_blob}..{new_blob} {mode}\n"
+    lines = header.splitlines(keepends=True)
+    for index, existing in enumerate(lines):
+        if existing.startswith("index "):
+            lines[index] = line
+            return "".join(lines)
+    if lines and lines[0].startswith("diff --git "):
+        lines.insert(1, line)
+        return "".join(lines)
+    return header
+
+
+def apply_file_hunks(
+    source_parent: str | None,
+    file_diff: FileDiff,
+    hunks: Sequence[DiffHunk],
+    env: dict[str, str],
+) -> None:
+    """Apply selected or remaining hunks of one file to the temp index."""
+    if file_diff.restricted:
+        patch = file_diff.raw
+    else:
+        if not hunks:
+            return
+        patch = file_diff.header + "".join(hunk.text for hunk in hunks)
+    result = run_index_apply([], patch, env)
+    if result.returncode == 0:
+        return
+    if file_diff.restricted:
+        result = run_index_apply(["--3way"], file_diff.raw, env)
+        if result.returncode == 0:
+            return
+        detail = result.stderr.strip() or result.stdout.strip()
+        raise SquashError(f"cannot apply {file_diff.path}: {detail}")
+
+    if source_parent is None:
+        raise SquashError(f"cannot apply {file_diff.path}: missing parent commit")
+    with temporary_index() as base_env:
+        read_tree_into_index(f"{source_parent}^{{tree}}", base_env)
+        base_result = run_index_apply([], patch, base_env)
+        if base_result.returncode != 0:
+            raise SquashError(
+                f"cannot reproduce hunk in {file_diff.path}: {base_result.stderr.strip()}"
+            )
+        patched_tree = write_index_tree(base_env)
+    old_entry = tree_entry(source_parent, file_diff.path)
+    new_entry = tree_entry(patched_tree, file_diff.path)
+    if old_entry is None or new_entry is None:
+        raise SquashError(f"cannot merge hunk in {file_diff.path}")
+    old_mode, old_blob = old_entry
+    new_mode, new_blob = new_entry
+    header = replace_index_header(file_diff.header, old_blob, new_blob, new_mode or old_mode)
+    merge_patch = header + "".join(hunk.text for hunk in hunks)
+    result = run_index_apply(["--3way"], merge_patch, env)
+    if result.returncode != 0:
+        detail = result.stderr.strip() or result.stdout.strip()
+        raise SquashError(f"hunk in {file_diff.path} conflicts with earlier changes: {detail}")
+
+
+def build_squash_history(plan: SquashPlan, *, sign_mode: str = "none") -> SquashResult:
+    """Build the rewritten target and later commits for a forward hunk squash."""
+    moved = plan_selected_hunks(plan)
+    if not moved:
+        raise SquashError("no later hunks touch this commit's lines")
+
+    with temporary_index() as env:
+        read_tree_into_index(plan.target.tree, env)
+        for commit_diff in plan.later:
+            commit = commit_diff.commit
+            for file_diff in commit_diff.files:
+                if file_diff.restricted:
+                    continue
+                selected = [hunk for hunk in file_diff.hunks if hunk.selected]
+                if selected:
+                    apply_file_hunks(commit.parent, file_diff, selected, env)
+        new_target_tree = write_index_tree(env)
+
+    new_target = create_commit(plan.target, new_target_tree, plan.parent, sign_mode=sign_mode)
+
+    previous_tree = new_target_tree
+    previous_sha = new_target
+    later_outcomes: list[LaterOutcome] = []
+    for commit_diff in plan.later:
+        commit = commit_diff.commit
+        with temporary_index() as env:
+            read_tree_into_index(previous_tree, env)
+            applied_any = False
+            for file_diff in commit_diff.files:
+                if file_diff.restricted:
+                    apply_file_hunks(commit.parent, file_diff, [], env)
+                    applied_any = True
+                    continue
+                selected = [hunk for hunk in file_diff.hunks if hunk.selected]
+                remaining = [hunk for hunk in file_diff.hunks if not hunk.selected]
+                if selected and not remaining:
+                    continue
+                if remaining:
+                    apply_file_hunks(commit.parent, file_diff, remaining, env)
+                    applied_any = True
+            tree = write_index_tree(env) if applied_any else previous_tree
+        if not applied_any or tree == previous_tree:
+            later_outcomes.append(LaterOutcome(commit.sha, commit.subject, None))
+            continue
+        new_sha = create_commit(commit, tree, previous_sha, sign_mode=sign_mode)
+        later_outcomes.append(LaterOutcome(commit.sha, commit.subject, new_sha))
+        previous_tree = tree
+        previous_sha = new_sha
+
+    original_head_tree = git(["rev-parse", "HEAD^{tree}"]).stdout.strip()
+    new_head_tree = git(["rev-parse", f"{previous_sha}^{{tree}}"]).stdout.strip()
+    if new_head_tree != original_head_tree:
+        raise SquashError("rewritten tree does not match the original HEAD tree")
+    return SquashResult(plan.target.sha, new_target, previous_sha, moved, later_outcomes)
 
 
 def ref_exists(ref: str) -> bool:

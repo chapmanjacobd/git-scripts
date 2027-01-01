@@ -1552,6 +1552,138 @@ def test_ctrl_c_keeps_the_approvals_made_so_far(
     assert remote_subjects(remote, base) == ["A"]
 
 
+def test_m_folds_an_exact_moved_line_into_the_target(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """m folds a deletion and identical addition back into the target."""
+    lines_base(git_repo, tmp_path)
+    git_repo.file("lines.txt").write_text(
+        lines_text().replace("line02\n", "line02 MOVED\n")
+    )
+    git_repo.run_git("add", "--", "lines.txt")
+    git_repo.run_git("commit", "-m", "target")
+    git_repo.file("lines.txt").write_text(
+        lines_text().replace("line02\n", "") + "line02 MOVED\n"
+    )
+    git_repo.run_git("add", "--", "lines.txt")
+    git_repo.run_git("commit", "-m", "move target line")
+    base = git_repo.rev_parse("HEAD^^")
+    original_tree = git_repo.rev_parse("HEAD^{tree}")
+
+    assert review(gr, monkeypatch, "m\ny\nq\n") == 0
+
+    out = capsys.readouterr().out
+    assert "fold moved hunks" in out
+    assert "move target line" in out
+    assert "drop (moved hunks folded)" in out
+    assert git_repo.output("log", "--reverse", "--format=%s", f"{base}..HEAD") == "target"
+    assert git_repo.file("lines.txt").read_text().endswith("line02 MOVED\n")
+    assert git_repo.rev_parse("HEAD^{tree}") == original_tree
+    assert git_repo.output("status", "--porcelain", "--untracked-files=no") == ""
+    git_repo.assert_no_transient_state()
+
+
+def test_m_keeps_other_changes_in_the_move_commit(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the moved hunks fold; unrelated edits stay in the later commit."""
+    lines_base(git_repo, tmp_path)
+    git_repo.file("lines.txt").write_text(
+        lines_text().replace("line02\n", "line02 MOVED\n")
+    )
+    git_repo.run_git("add", "--", "lines.txt")
+    git_repo.run_git("commit", "-m", "target")
+    later_text = (
+        lines_text()
+        .replace("line02\n", "")
+        .replace("line10\n", "line10 changed\n")
+        + "line02 MOVED\n"
+    )
+    git_repo.file("lines.txt").write_text(later_text)
+    git_repo.run_git("add", "--", "lines.txt")
+    git_repo.run_git("commit", "-m", "move target line")
+    base = git_repo.rev_parse("HEAD^^")
+    original_tree = git_repo.rev_parse("HEAD^{tree}")
+
+    assert review(gr, monkeypatch, "m\ny\nq\n") == 0
+
+    assert git_repo.output(
+        "log", "--reverse", "--format=%s", f"{base}..HEAD"
+    ).splitlines() == ["target", "move target line"]
+    assert git_repo.run_git("show", "HEAD^:lines.txt").stdout.endswith(
+        "line02 MOVED\n"
+    )
+    later_diff = git_repo.output("show", "--format=", "HEAD")
+    assert "line10 changed" in later_diff
+    assert "line02 MOVED" not in later_diff
+    assert git_repo.rev_parse("HEAD^{tree}") == original_tree
+
+
+def test_m_does_not_fold_a_modified_move(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A moved line whose content changed is not an exact move."""
+    lines_base(git_repo, tmp_path)
+    git_repo.file("lines.txt").write_text(
+        lines_text().replace("line02\n", "line02 MOVED\n")
+    )
+    git_repo.run_git("add", "--", "lines.txt")
+    git_repo.run_git("commit", "-m", "target")
+    git_repo.file("lines.txt").write_text(
+        lines_text().replace("line02\n", "") + "line02 CHANGED\n"
+    )
+    git_repo.run_git("add", "--", "lines.txt")
+    git_repo.run_git("commit", "-m", "move and edit target line")
+    original_head = git_repo.rev_parse("HEAD")
+
+    assert review(gr, monkeypatch, "m\nq\n") == 0
+
+    assert "no later moved hunks from this commit" in capsys.readouterr().out
+    assert git_repo.rev_parse("HEAD") == original_head
+
+
+def test_touching_warning_prompt_offers_m_to_fold_moves(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Pressing e warns that m can fold a later exact move instead of editing."""
+    lines_base(git_repo, tmp_path)
+    git_repo.file("lines.txt").write_text(
+        lines_text().replace("line02\n", "line02 MOVED\n")
+    )
+    git_repo.run_git("add", "--", "lines.txt")
+    git_repo.run_git("commit", "-m", "target")
+    git_repo.file("lines.txt").write_text(
+        lines_text().replace("line02\n", "") + "line02 MOVED\n"
+    )
+    git_repo.run_git("add", "--", "lines.txt")
+    git_repo.run_git("commit", "-m", "move target line")
+    base = git_repo.rev_parse("HEAD^^")
+    original_tree = git_repo.rev_parse("HEAD^{tree}")
+
+    assert review(gr, monkeypatch, "e\nm\ny\nq\n") == 0
+
+    out = capsys.readouterr().out
+    assert "touch this commit's lines" in out
+    assert "press m to fold later moved hunks" in out
+    assert git_repo.output("log", "--reverse", "--format=%s", f"{base}..HEAD") == "target"
+    assert git_repo.rev_parse("HEAD^{tree}") == original_tree
+
+
 def test_r_folds_later_removal_hunks_into_the_target(
     gr,
     git_repo: GitRepo,
