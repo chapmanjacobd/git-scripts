@@ -10,6 +10,7 @@ revision, read git status.
 
 from __future__ import annotations
 
+import subprocess
 import sys
 
 from git_cmd import git_capture
@@ -40,14 +41,39 @@ def split_nul(text: str) -> list[str]:
     return parts
 
 
+def usage_error(message: str) -> int:
+    """Report an invalid combination of command-line options."""
+    print(f"git files: {message}", file=sys.stderr)
+    return 2
+
+
+def git_error(command_name: str, result: subprocess.CompletedProcess[str]) -> int:
+    """Report a failed Git command and return its nonzero exit status."""
+    returncode = result.returncode
+    stderr = result.stderr or ""
+    detail = stderr.strip()
+    if detail:
+        print(f"git files: git {command_name} failed: {detail}", file=sys.stderr)
+    else:
+        print(
+            f"git files: git {command_name} failed with exit status {returncode}",
+            file=sys.stderr,
+        )
+    return returncode if returncode else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the command-line interface."""
     raw_args = sys.argv[1:] if argv is None else list(argv)
     class_letters = "AM"
     xy = ""
+    xy_requested = False
     field = "new"
     dimension = "both"
+    dimension_requested = False
     mode = "auto"
+    status_requested = False
+    history_requested = False
     log_mode = False
     args: list[str] = []
 
@@ -58,6 +84,7 @@ def main(argv: list[str] | None = None) -> int:
             class_letters = arg.split("=", 1)[1]
         elif arg.startswith("--xy="):
             xy = arg.split("=", 1)[1]
+            xy_requested = True
         elif arg == "--class":
             index += 1
             if index >= len(raw_args):
@@ -70,6 +97,7 @@ def main(argv: list[str] | None = None) -> int:
                 print("git files: --xy needs a value", file=sys.stderr)
                 return 2
             xy = raw_args[index]
+            xy_requested = True
         elif arg.startswith("--field="):
             field = arg.split("=", 1)[1]
         elif arg == "--field":
@@ -80,13 +108,18 @@ def main(argv: list[str] | None = None) -> int:
             field = raw_args[index]
         elif arg == "--staged":
             dimension = "staged"
+            dimension_requested = True
         elif arg == "--unstaged":
             dimension = "unstaged"
+            dimension_requested = True
         elif arg == "--both":
             dimension = "both"
+            dimension_requested = True
         elif arg == "--status":
+            status_requested = True
             mode = "status"
         elif arg == "--history":
+            history_requested = True
             mode = "history"
         elif arg == "--log":
             log_mode = True
@@ -104,14 +137,11 @@ def main(argv: list[str] | None = None) -> int:
         index += 1
 
     if field not in ("old", "new", "both"):
-        print(
-            f"git files: invalid --field '{field}' (want old, new, or both)",
-            file=sys.stderr,
+        return usage_error(
+            f"invalid --field '{field}' (want old, new, or both)",
         )
-        return 2
     if not class_letters:
-        print("git files: --class cannot be empty", file=sys.stderr)
-        return 2
+        return usage_error("--class cannot be empty")
 
     # A non-option argument is a revision. Everything after "--" is a pathspec.
     revisions: list[str] = []
@@ -124,15 +154,47 @@ def main(argv: list[str] | None = None) -> int:
         elif not arg.startswith("-"):
             revisions.append(arg)
 
+    if status_requested and history_requested:
+        return usage_error("--status and --history cannot be used together")
+    if status_requested and log_mode:
+        return usage_error("--log cannot be used with --status")
+
     if mode == "auto":
         mode = "history" if revisions else "status"
 
+    if mode == "status":
+        if log_mode and not dimension_requested:
+            return usage_error("--log requires a revision range")
+        if status_requested and revisions:
+            return usage_error("--status cannot be combined with a revision")
+    else:
+        if xy_requested:
+            return usage_error("--xy is only available with working-tree status")
+        # Status wrapper commands pass a dimension with --log when walking history.
+        if dimension_requested and (not log_mode or history_requested):
+            return usage_error(
+                "--staged, --unstaged, and --both are only available "
+                "with working-tree status"
+            )
+        if log_mode:
+            if not revisions:
+                return usage_error("--log requires a revision range")
+            if len(revisions) == 1:
+                revision = revisions[0]
+                if (
+                    ".." not in revision
+                    and "^!" not in revision
+                    and not dimension_requested
+                ):
+                    return usage_error(
+                        "--log does not support a single revision; "
+                        "omit --log to show that revision"
+                    )
+
     if mode == "history" and class_letters in ("unmerged", "??", "!!"):
-        print(
-            f"git files: '{class_letters}' is only available in the working tree",
-            file=sys.stderr,
+        return usage_error(
+            f"'{class_letters}' is only available in the working tree"
         )
-        return 2
 
     if mode == "history":
         detect = ["-M"]
@@ -178,7 +240,10 @@ def main(argv: list[str] | None = None) -> int:
                 *args,
             ]
 
-        entries = split_nul(git_capture(command).stdout)
+        result = git_capture(command)
+        if result.returncode != 0:
+            return git_error(command_name, result)
+        entries = split_nul(result.stdout)
         position = 0
         while position < len(entries):
             kind = entries[position][:1]
@@ -199,7 +264,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     ignored = ["--ignored"] if "!" in class_letters else []
-    entries = split_nul(git_capture(["status", "-z", *ignored, *args]).stdout)
+    result = git_capture(["status", "-z", *ignored, *args])
+    if result.returncode != 0:
+        return git_error("status", result)
+    entries = split_nul(result.stdout)
     position = 0
     while position < len(entries):
         entry = entries[position]

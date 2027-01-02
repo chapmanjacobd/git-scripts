@@ -214,5 +214,3 @@ def test_abort_with_no_operation_is_a_no_op(git_repo, run_script) -> None:
     assert repo.rev_parse() == head
     assert repo.output("status", "--short") == ""
     assert operation_markers(repo) == []
-
-
