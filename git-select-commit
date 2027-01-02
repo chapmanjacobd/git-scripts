@@ -27,24 +27,30 @@ def main(argv: list[str] | None = None) -> int:
             "--grep=^amend! ",
         ]
     )
-    selected = subprocess.run(
-        [
-            "fzf",
-            "--ansi",
-            "--no-sort",
-            "--reverse",
-            "--tiebreak=index",
-            f"--prompt={prompt_text}",
-            "--preview",
-            'git show --color=always (echo {} | cut -d" " -f1)',
-        ],
-        input=log.stdout,
-        text=True,
-        encoding="utf-8",
-        errors="surrogateescape",
-        stdout=subprocess.PIPE,
-        check=False,
-    )
+    try:
+        selected = subprocess.run(
+            [
+                "fzf",
+                "--ansi",
+                "--no-sort",
+                "--reverse",
+                "--tiebreak=index",
+                f"--prompt={prompt_text}",
+                "--preview",
+                'git show --color=always (echo {} | cut -d" " -f1)',
+            ],
+            input=log.stdout,
+            text=True,
+            encoding="utf-8",
+            errors="surrogateescape",
+            stdout=subprocess.PIPE,
+            check=False,
+        )
+    except FileNotFoundError:
+        print("git select-commit: fzf was not found on PATH", file=sys.stderr)
+        return 127
+    if selected.returncode != 0:
+        return selected.returncode
     for line in selected.stdout.splitlines():
         parts = line.split()
         if parts:

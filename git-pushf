@@ -9,11 +9,53 @@ import subprocess
 import sys
 
 
+def unsafe_option(arg: str) -> bool:
+    """Return whether *arg* disables the safety options used by this command."""
+    if arg == "--":
+        return False
+    if arg == "--force" or arg.startswith("--force="):
+        return True
+    if arg == "--no-force" or arg.startswith("--no-force="):
+        return True
+    if arg.startswith("--no-force-with-lease"):
+        return True
+    if arg.startswith("--no-force-if-includes"):
+        return True
+    return arg.startswith("-") and not arg.startswith("--") and "f" in arg[1:]
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the command-line interface."""
     args = sys.argv[1:] if argv is None else list(argv)
+    for arg in args:
+        if unsafe_option(arg):
+            print(
+                f"git pushf: refusing unsafe option: {arg}",
+                file=sys.stderr,
+            )
+            return 2
+
+    force_with_lease = [
+        arg for arg in args if arg == "--force-with-lease"
+        or arg.startswith("--force-with-lease=")
+    ]
+    forwarded_args = [
+        arg
+        for arg in args
+        if arg != "--force-with-lease"
+        and not arg.startswith("--force-with-lease=")
+    ]
+    safety_options = (
+        force_with_lease if force_with_lease else ["--force-with-lease"]
+    )
     return subprocess.run(
-        ["git", "push", "--force-with-lease", "--force-if-includes", *args],
+        [
+            "git",
+            "push",
+            *safety_options,
+            "--force-if-includes",
+            *forwarded_args,
+        ],
         check=False,
     ).returncode
 
