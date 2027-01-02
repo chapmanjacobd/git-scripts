@@ -205,6 +205,26 @@ def test_dry_run_does_not_record(git_repo: GitRepo) -> None:
     assert sampled_paths(git_repo, "--count=10") == []
 
 
+def test_stats_reports_sampled_and_unsampled_counts_without_sampling(git_repo: GitRepo) -> None:
+    """--stats reports current counts and leaves files available for sampling."""
+    for path in ("a.py", "b.py", "c.py"):
+        git_repo.commit_file(path, "x = 1\n", path)
+
+    first = sampled_paths(git_repo, "--count=1")
+
+    stats = sample(git_repo, "--stats")
+    assert stats.returncode == 0
+    expected_stats = "status      count\n----------  -----\neligible        3\nsampled         1\nunsampled       2\n"
+    assert stats.stdout == expected_stats
+    assert stats.stderr == ""
+
+    status = sample(git_repo, "--status")
+    assert status.returncode == 0
+    assert status.stdout == expected_stats
+    remaining = set(sampled_paths(git_repo, "--count=10"))
+    assert remaining == {"a.py", "b.py", "c.py"} - set(first)
+
+
 def test_reset_forgets_history(git_repo: GitRepo) -> None:
     """--reset clears the recorded files so they can be sampled again."""
     for path in ("a.py", "b.py", "c.py"):

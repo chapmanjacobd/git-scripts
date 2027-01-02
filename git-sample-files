@@ -14,6 +14,7 @@ when that file does not exist. Set GIT_REVIEW_IGNORE to use another file.
     git sample-files                   # up to 10 unseen files
     git sample-files --count 5         # up to 5 unseen files
     git sample-files --count 100 --exclude '*.md'
+    git sample-files --stats           # show eligible, sampled, and unsampled counts
     git sample-files --dry-run         # print without recording
     git sample-files --null            # separate paths with NUL bytes
     git sample-files --reset           # forget all recorded files
@@ -213,6 +214,16 @@ def positive_int(value: str) -> int:
     return number
 
 
+def print_stats(eligible: Sequence[str], seen: set[str]) -> None:
+    """Print counts for the current eligible files and sampling history."""
+    sampled = sum(path in seen for path in eligible)
+    print("status      count")
+    print("----------  -----")
+    print(f"eligible    {len(eligible):5d}")
+    print(f"sampled     {sampled:5d}")
+    print(f"unsampled   {len(eligible) - sampled:5d}")
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog=PROG,
@@ -237,6 +248,13 @@ def main(argv: list[str]) -> int:
         default=[],
         metavar="GLOB",
         help="skip paths matching an additional glob (repeatable)",
+    )
+    parser.add_argument(
+        "--stats",
+        "--status",
+        dest="stats",
+        action="store_true",
+        help="show eligible, sampled, and unsampled file counts without sampling",
     )
     parser.add_argument(
         "--reset",
@@ -275,6 +293,9 @@ def main(argv: list[str]) -> int:
 
         patterns = (*review_ignore.load_patterns(), *opts.exclude)
         eligible = eligible_files(root, patterns)
+        if opts.stats:
+            print_stats(eligible, load_seen(state))
+            return 0
         if not eligible:
             print(f"{PROG}: no eligible tracked files found", file=sys.stderr)
             return 0
