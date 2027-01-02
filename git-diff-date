@@ -9,36 +9,87 @@ import shutil
 import subprocess
 import sys
 
-from git_cmd import git_stdout
+NAME = "git diff-date"
+
+
+def report_failure(operation: str, returncode: int) -> int:
+    """Report a failed child process and return a usable CLI status."""
+    print(f"{NAME}: {operation} failed with exit status {returncode}", file=sys.stderr)
+    return returncode if returncode > 0 else 1
 
 
 def main(argv: list[str] | None = None) -> int:
     """Run the command-line interface."""
     args = sys.argv[1:] if argv is None else list(argv)
     date = " ".join(args)
-    log = subprocess.Popen(
-        [
-            "git",
-            "log",
-            "--pretty=format:%ad %an %h %B%-C()",
-            f"--since={date}",
-        ],
-        stdout=subprocess.PIPE,
-    )
+    if not date.strip():
+        print(f"{NAME}: date is required", file=sys.stderr)
+        return 2
+
+    try:
+        log = subprocess.Popen(
+            [
+                "git",
+                "log",
+                "--pretty=format:%ad %an %h %B%-C()",
+                f"--since={date}",
+            ],
+            stdout=subprocess.PIPE,
+        )
+    except OSError as exc:
+        print(f"{NAME}: could not start git log: {exc}", file=sys.stderr)
+        return 1
+
     assert log.stdout is not None
     less = shutil.which("less")
     if less is not None:
-        pager = subprocess.Popen([less, "-S"], stdin=log.stdout)
+        try:
+            pager = subprocess.Popen([less, "-S"], stdin=log.stdout)
+        except OSError as exc:
+            log.stdout.close()
+            log.wait()
+            print(f"{NAME}: could not start pager: {exc}", file=sys.stderr)
+            return 1
         log.stdout.close()
-        log.wait()
-        pager.wait()
+        log_returncode = log.wait()
+        pager_returncode = pager.wait()
+        if pager_returncode != 0:
+            return report_failure("pager", pager_returncode)
+        if log_returncode != 0:
+            return report_failure("git log", log_returncode)
     else:
-        sys.stdout.buffer.write(log.communicate()[0])
-    commit = git_stdout(["rev-list", "-n", "1", f"--before={date}", "HEAD"])
+        output = log.communicate()[0]
+        sys.stdout.buffer.write(output)
+        if log.returncode != 0:
+            return report_failure("git log", log.returncode)
+
+    try:
+        commit_result = subprocess.run(
+            ["git", "rev-list", "-n", "1", f"--before={date}", "HEAD"],
+            stdout=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+    except OSError as exc:
+        print(f"{NAME}: could not start git rev-list: {exc}", file=sys.stderr)
+        return 1
+    if commit_result.returncode != 0:
+        return report_failure("git rev-list", commit_result.returncode)
+    commit = commit_result.stdout.rstrip("\n")
+
+    # Keep the historical no-commit behavior: without a commit argument, git
+    # diff compares the working tree with the index rather than showing empty.
     command = ["git", "diff", "--no-textconv"]
     if commit:
         command.append(commit)
-    return subprocess.run(command, check=False).returncode
+    try:
+        diff_result = subprocess.run(command, check=False)
+    except OSError as exc:
+        print(f"{NAME}: could not start git diff: {exc}", file=sys.stderr)
+        return 1
+    if diff_result.returncode != 0:
+        return report_failure("git diff", diff_result.returncode)
+    return 0
 
 
 if __name__ == "__main__":

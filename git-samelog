@@ -61,6 +61,21 @@ class Failure(Exception):
     pass
 
 
+def command_failure(operation: str, result: subprocess.CompletedProcess[str]) -> Failure:
+    detail = result.stderr.strip()
+    if detail:
+        return Failure(f"{operation} failed: {detail}")
+    return Failure(f"{operation} failed with exit status {result.returncode}")
+
+
+def require_success(
+    operation: str, result: subprocess.CompletedProcess[str]
+) -> subprocess.CompletedProcess[str]:
+    if result.returncode != 0:
+        raise command_failure(operation, result)
+    return result
+
+
 def die(message: str) -> None:
     print(f"{NAME}: {message}", file=sys.stderr)
     raise SystemExit(2)
@@ -188,6 +203,7 @@ def default_workers() -> int:
 def diffstat(target_sha: str, tree: str) -> str:
     """Lines added and removed going from the target's tree to the entry's tree."""
     result = git("diff", "--no-ext-diff", "--numstat", target_sha, tree)
+    require_success("git diff", result)
     adds = dels = 0
     for line in result.stdout.splitlines():
         fields = line.split()
@@ -235,7 +251,7 @@ def show(
     if limit > 0:
         args.append(f"--max-count={limit}")
     args.append(reflog_ref)
-    result = git(*args)
+    result = require_success("git reflog show", git(*args))
 
     entries: list[Entry] = []
     trees: list[str] = []
@@ -261,9 +277,14 @@ def show(
         if cached is not None:
             return cached
         result = git("rev-list", "--left-right", "--count", f"{target_sha}...{sha}")
+        require_success("git rev-list", result)
         parts = result.stdout.split()
-        behind = int(parts[0]) if len(parts) > 0 else 0
-        ahead = int(parts[1]) if len(parts) > 1 else 0
+        if len(parts) != 2:
+            raise Failure("git rev-list returned unexpected output")
+        try:
+            behind, ahead = (int(part) for part in parts)
+        except ValueError as exc:
+            raise Failure("git rev-list returned unexpected output") from exc
         if ahead == 0 and behind == 0:
             value = "0"
         elif behind == 0:
@@ -306,7 +327,10 @@ def show(
 
 def main(argv: list[str]) -> int:
     limit, reflog_ref, header, color, workers, targets = parse_args(argv)
-    return show(limit, reflog_ref, header, color, workers, targets)
+    try:
+        return show(limit, reflog_ref, header, color, workers, targets)
+    except Failure as exc:
+        die(str(exc))
 
 
 if __name__ == "__main__":
