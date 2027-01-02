@@ -121,14 +121,92 @@ def test_untrack_commits_removal_and_adds_the_shared_ignore(git_repo: GitRepo) -
     git_repo.commit_file("keep.txt", "keep\n", "base")
     git_repo.commit_file("tracked.txt", "data\n", "add tracked")
 
-    result = run_ignore(git_repo, "--untrack", "tracked.txt", input="y\n")
+    result = run_ignore(git_repo, "--untrack", "tracked.txt", input="n\n")
 
     assert result.returncode == 0, result.stderr
-    assert "working changes are in stash " in result.stderr
     assert git_repo.output("log", "-1", "--format=%s") == "untrack"
     assert git_repo.output("ls-files", "--", "tracked.txt") == ""
     assert git_repo.file("tracked.txt").read_text() == "data\n"
     assert git_repo.file(".gitignore").read_text() == "/tracked.txt\n"
+
+
+def test_untrack_pull_failure_is_reported_after_appending_ignore(
+    git_repo: GitRepo,
+) -> None:
+    """A failed pull returns failure after the requested ignore is written."""
+    git_repo.commit_file("tracked.txt", "data\n", "add tracked")
+
+    result = run_ignore(git_repo, "--untrack", "tracked.txt", input="y\n")
+
+    assert result.returncode == 1
+    assert "pull failed" in result.stderr
+    assert "ignore patterns were appended" in result.stderr
+    assert git_repo.file(".gitignore").read_text() == "/tracked.txt\n"
+    assert git_repo.file("tracked.txt").read_text() == "data\n"
+    assert git_repo.stash_entries() == []
+
+
+def test_untrack_stash_pop_failure_is_reported_after_appending_ignore(
+    git_repo: GitRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed stash restoration returns failure and leaves that stash intact."""
+    git_repo.commit_file("tracked.txt", "data\n", "add tracked")
+    git_repo.commit_file("conflict.txt", "base\n", "add conflict")
+
+    remote = git_repo.path.parent / f"{git_repo.path.name}-remote.git"
+    git_repo.run_git("init", "--bare", "-q", str(remote))
+    git_repo.run_git("remote", "add", "origin", str(remote))
+    git_repo.run_git("push", "-q", "-u", "origin", "main")
+
+    remote_work = git_repo.path.parent / f"{git_repo.path.name}-remote-work"
+    clone = subprocess.run(
+        ["git", "clone", "-q", "--branch", "main", str(remote), str(remote_work)],
+        env=git_repo.env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert clone.returncode == 0, clone.stderr
+    for key, value in (
+        ("user.name", "Remote User"),
+        ("user.email", "remote@example.com"),
+    ):
+        configured = subprocess.run(
+            ["git", "config", key, value],
+            cwd=remote_work,
+            env=git_repo.env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert configured.returncode == 0, configured.stderr
+    (remote_work / "conflict.txt").write_text("remote\n")
+    git_repo.run_git("config", "pull.rebase", "false")
+    for args in (
+        ("add", "conflict.txt"),
+        ("commit", "-m", "remote change"),
+        ("push", "-q"),
+    ):
+        completed = subprocess.run(
+            ["git", *args],
+            cwd=remote_work,
+            env=git_repo.env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert completed.returncode == 0, completed.stderr
+
+    (git_repo.file("conflict.txt")).write_text("local\n")
+    monkeypatch.setenv("GIT_EDITOR", "true")
+    result = run_ignore(git_repo, "--untrack", "tracked.txt", input="y\n")
+
+    assert result.returncode == 1
+    assert "could not restore stash" in result.stderr
+    assert "ignore patterns were appended" in result.stderr
+    assert git_repo.file(".gitignore").read_text() == "/tracked.txt\n"
+    assert len(git_repo.stash_entries()) == 1
+    assert "git ignore: before pull" in git_repo.stash_entries()[0]
 
 
 def test_existing_gitignore_content_is_preserved(git_repo: GitRepo) -> None:

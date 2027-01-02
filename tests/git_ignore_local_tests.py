@@ -96,10 +96,9 @@ def test_untrack_commits_removal_and_excludes_locally(git_repo: GitRepo) -> None
     git_repo.commit_file("keep.txt", "keep\n", "base")
     git_repo.commit_file("tracked.txt", "data\n", "add tracked")
 
-    result = run_ignore(git_repo, "--untrack", "tracked.txt", input="y\n")
+    result = run_ignore(git_repo, "--untrack", "tracked.txt", input="n\n")
 
     assert result.returncode == 0, result.stderr
-    assert "working changes are in stash " in result.stderr
     assert git_repo.output("log", "-1", "--format=%s") == "untrack"
     assert git_repo.output("ls-files", "--", "tracked.txt") == ""
     assert git_repo.file("tracked.txt").read_text() == "data\n"
@@ -111,7 +110,7 @@ def test_untrack_does_not_exclude_unrelated_untracked_files(git_repo: GitRepo) -
     git_repo.commit_file("tracked.txt", "data\n", "add tracked")
     git_repo.file("unrelated.txt").write_text("other\n")
 
-    result = run_ignore(git_repo, "--untrack", "tracked.txt", input="y\n")
+    result = run_ignore(git_repo, "--untrack", "tracked.txt", input="n\n")
 
     assert result.returncode == 0, result.stderr
     assert excluded_lines(git_repo) == ["tracked.txt"]
@@ -122,6 +121,10 @@ def test_untrack_leaves_an_unrelated_stash_alone(git_repo: GitRepo) -> None:
     """A run that stashes nothing must not report or pop an older stash."""
     git_repo.commit_file("keep.txt", "keep\n", "base")
     git_repo.commit_file("drop.txt", "data\n", "add drop")
+    remote = git_repo.path.parent / f"{git_repo.path.name}-remote.git"
+    git_repo.run_git("init", "--bare", "-q", str(remote))
+    git_repo.run_git("remote", "add", "origin", str(remote))
+    git_repo.run_git("push", "-q", "-u", "origin", "main")
     git_repo.file("keep.txt").write_text("stashed\n")
     git_repo.run_git("stash", "push", "-m", "unrelated")
     git_repo.file("drop.txt").unlink()

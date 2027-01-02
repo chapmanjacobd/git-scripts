@@ -122,23 +122,41 @@ def untrack_and_ignore(
         stash = stash_after if stash_after != stash_before else ""
         if stash:
             print(f"{prog}: working changes are in stash {stash}", file=sys.stderr)
-        pull = subprocess.run(["git", "pull"], cwd=root, check=False)
+        pull = run(["pull"], check=False)
+        if pull.stdout:
+            sys.stdout.write(pull.stdout)
+        if pull.stderr:
+            sys.stderr.write(pull.stderr)
+        pull_failure = ""
         if pull.returncode != 0:
-            if stash:
-                print(f"{prog}: pull failed; restoring your changes from stash {stash}", file=sys.stderr)
-            else:
-                print(f"{prog}: pull failed", file=sys.stderr)
+            detail = pull.stderr.strip() or pull.stdout.strip() or "git pull failed"
+            pull_failure = f"pull failed: {detail}"
         if stash:
             pop = run(["stash", "pop"], check=False)
+            restore_failure = ""
             if pop.returncode != 0:
-                print(
-                    f"{prog}: could not restore stash {stash}; it is still in 'git stash list'",
-                    file=sys.stderr,
+                detail = pop.stderr.strip() or pop.stdout.strip() or "git stash pop failed"
+                restore_failure = (
+                    f"could not restore stash {stash}; it is still in 'git stash list': "
+                    f"{detail}"
                 )
+        else:
+            restore_failure = ""
+        if pull_failure or restore_failure:
+            appended = append_patterns(target, patterns)
+            pattern_status = (
+                "ignore patterns were appended"
+                if appended
+                else "ignore patterns were already present"
+            )
+            failures = "; ".join(
+                failure for failure in (pull_failure, restore_failure) if failure
+            )
+            raise IgnoreError(f"{failures}; {pattern_status}")
     append_patterns(target, patterns)
 
 
-def append_patterns(target: Path, patterns: list[str]) -> None:
+def append_patterns(target: Path, patterns: list[str]) -> bool:
     """Append patterns that are not already present, preserving the rest."""
     existing_text = ""
     existing: set[str] = set()
@@ -159,7 +177,7 @@ def append_patterns(target: Path, patterns: list[str]) -> None:
         existing.add(pattern)
         additions.append(pattern)
     if not additions:
-        return
+        return False
     target.parent.mkdir(parents=True, exist_ok=True)
     with open(
         target,
@@ -172,3 +190,4 @@ def append_patterns(target: Path, patterns: list[str]) -> None:
             handle.write("\n")
         for pattern in additions:
             handle.write(pattern + "\n")
+    return True
