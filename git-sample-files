@@ -15,6 +15,7 @@ when that file does not exist. Set GIT_REVIEW_IGNORE to use another file.
     git sample-files --count 5         # up to 5 unseen files
     git sample-files --count 100 --exclude '*.md'
     git sample-files --dry-run         # print without recording
+    git sample-files --null            # separate paths with NUL bytes
     git sample-files --reset           # forget all recorded files
 """
 
@@ -41,13 +42,25 @@ LOG = logging.getLogger("git-sample-files")
 STATE_DIR = "git-sample-files"
 SEEN_FILE = git_state.STATE_FILENAME
 LEGACY_SEEN_FILE = "seen.json"
-SEEN_SCHEMA = "CREATE TABLE seen (path TEXT PRIMARY KEY)"
+SEEN_SCHEMA = "CREATE TABLE IF NOT EXISTS seen (path TEXT PRIMARY KEY)"
 REGULAR_MODES = frozenset({"100644", "100755"})
 BINARY_PROBE_BYTES = 8192
 
 
 class SampleError(Exception):
     """A problem that should end the command with a message, not a traceback."""
+
+
+def _load_legacy(path: Path) -> set[str]:
+    """Read the legacy JSON state file."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise SampleError(f"could not read {path}: {exc}") from exc
+    seen = data.get("seen") if isinstance(data, dict) else None
+    if not isinstance(seen, list) or not all(isinstance(item, str) for item in seen):
+        raise SampleError(f"invalid state in {path}")
+    return set(seen)
 
 
 def git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
@@ -83,18 +96,8 @@ def save_seen(path: Path, seen: set[str]) -> None:
     """Replace the recorded sampled paths."""
     state = git_state.SqliteState(path, SEEN_SCHEMA)
     legacy = path.with_name(LEGACY_SEEN_FILE)
-    if not seen:
-        state.remove()
-        try:
-            legacy.unlink()
-        except FileNotFoundError:
-            pass
-        try:
-            path.parent.rmdir()
-        except OSError:
-            pass
-        return
     with state.write() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         conn.execute("DELETE FROM seen")
         conn.executemany(
             "INSERT INTO seen (path) VALUES (?)",
@@ -119,20 +122,44 @@ def load_seen(path: Path, migrate: bool = True) -> set[str]:
     legacy = path.with_name(LEGACY_SEEN_FILE)
     if not legacy.exists():
         return set()
-    try:
-        data = json.loads(legacy.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise SampleError(f"could not read {legacy}: {exc}") from exc
-    seen = data.get("seen") if isinstance(data, dict) else None
-    if not isinstance(seen, list) or not all(isinstance(item, str) for item in seen):
-        raise SampleError(f"invalid state in {legacy}")
-    result = set(seen)
+    result = _load_legacy(legacy)
     if migrate:
         try:
             save_seen(path, result)
         except (OSError, sqlite3.Error) as exc:
             raise SampleError(f"could not migrate {legacy}: {exc}") from exc
     return result
+
+
+def reserve_samples(path: Path, eligible: list[str], count: int) -> tuple[list[str], int]:
+    """Atomically choose and record unseen paths."""
+    state = git_state.SqliteState(path, SEEN_SCHEMA)
+    legacy = path.with_name(LEGACY_SEEN_FILE)
+    migrated = False
+    with state.write() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        seen = {row[0] for row in conn.execute("SELECT path FROM seen")}
+        if not seen and legacy.exists():
+            seen = _load_legacy(legacy)
+            conn.executemany(
+                "INSERT INTO seen (path) VALUES (?)",
+                [(item,) for item in sorted(seen)],
+            )
+            migrated = True
+        unseen = [path for path in eligible if path not in seen]
+        chosen = []
+        if unseen:
+            chosen = sorted(random.SystemRandom().sample(unseen, k=min(count, len(unseen))))
+            conn.executemany(
+                "INSERT INTO seen (path) VALUES (?)",
+                [(item,) for item in chosen],
+            )
+    if migrated:
+        try:
+            legacy.unlink()
+        except FileNotFoundError:
+            pass
+    return chosen, len(unseen)
 
 
 def is_binary_file(path: Path) -> bool:
@@ -217,6 +244,12 @@ def main(argv: list[str]) -> int:
         help="forget all recorded files and exit",
     )
     parser.add_argument(
+        "-z",
+        "--null",
+        action="store_true",
+        help="separate printed paths with NUL bytes",
+    )
+    parser.add_argument(
         "-v",
         "--verbose",
         action="count",
@@ -246,26 +279,40 @@ def main(argv: list[str]) -> int:
             print(f"{PROG}: no eligible tracked files found", file=sys.stderr)
             return 0
 
-        seen = load_seen(state, migrate=not opts.dry_run)
-        unseen = [path for path in eligible if path not in seen]
-        LOG.info(
-            "eligible=%d sampled=%d unseen=%d",
-            len(eligible),
-            len(eligible) - len(unseen),
-            len(unseen),
-        )
-        if not unseen:
+        if opts.dry_run:
+            seen = load_seen(state, migrate=False)
+            unseen = [path for path in eligible if path not in seen]
+            LOG.info(
+                "eligible=%d sampled=%d unseen=%d",
+                len(eligible),
+                len(eligible) - len(unseen),
+                len(unseen),
+            )
+            if not unseen:
+                print(
+                    f"{PROG}: no unsampled files remain " f"(all {len(eligible)} eligible tracked files sampled)",
+                    file=sys.stderr,
+                )
+                return 0
+            chosen = sorted(random.SystemRandom().sample(unseen, k=min(opts.count, len(unseen))))
+        else:
+            chosen, unseen_count = reserve_samples(state, eligible, opts.count)
+            LOG.info(
+                "eligible=%d sampled=%d unseen=%d",
+                len(eligible),
+                len(eligible) - unseen_count,
+                unseen_count,
+            )
+        if not chosen:
             print(
                 f"{PROG}: no unsampled files remain " f"(all {len(eligible)} eligible tracked files sampled)",
                 file=sys.stderr,
             )
             return 0
 
-        chosen = sorted(random.SystemRandom().sample(unseen, k=min(opts.count, len(unseen))))
-        if not opts.dry_run:
-            save_seen(state, seen | set(chosen))
+        separator = "\0" if opts.null else "\n"
         for path in chosen:
-            print(path)
+            sys.stdout.write(path + separator)
         return 0
     except (OSError, sqlite3.Error, SampleError) as exc:
         print(f"{PROG}: {exc}", file=sys.stderr)

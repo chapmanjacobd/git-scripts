@@ -66,6 +66,17 @@ def test_legacy_json_seen_state_is_migrated(git_repo: GitRepo) -> None:
         ]
 
 
+def test_null_output_preserves_unusual_paths(git_repo: GitRepo) -> None:
+    """NUL-separated output keeps a filename containing a newline intact."""
+    unusual = "docs/name\nwith-newline.py"
+    git_repo.commit_file(unusual, "text\n", "unusual")
+
+    result = sample(git_repo, "--null", "--count=10")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == unusual + "\0"
+
+
 def test_seen_state_is_a_sqlite_database(git_repo: GitRepo) -> None:
     """Sampled file state lives in SQLite rather than JSON."""
     git_repo.commit_file("a.py", "x = 1\n", "a")
@@ -100,6 +111,35 @@ def test_samples_unseen_files_until_exhausted(git_repo: GitRepo) -> None:
     assert third.stdout == ""
     assert "no unsampled" in third.stderr.lower()
     assert git_repo.output("status", "--porcelain") == ""
+
+
+def test_concurrent_sampling_reserves_each_path_once(git_repo: GitRepo) -> None:
+    """Concurrent samplers neither duplicate nor lose recorded paths."""
+    allowed = [f"src/file_{n:02}.py" for n in range(24)]
+    for path in allowed:
+        git_repo.commit_file(path, "value = 1\n", path)
+
+    processes = [
+        subprocess.Popen(
+            [sys.executable, str(SCRIPT), "--count=4"],
+            cwd=git_repo.path,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        for _ in range(6)
+    ]
+    results = [
+        (*process.communicate(timeout=30), process.returncode)
+        for process in processes
+    ]
+
+    assert all(returncode == 0 for _stdout, _stderr, returncode in results), results
+    sampled = [path for stdout, _stderr, _returncode in results for path in stdout.splitlines()]
+    assert len(sampled) == len(set(sampled)) == len(allowed)
+    assert set(sampled) == set(allowed)
+    with sqlite3.connect(git_repo.git_dir() / "git-sample-files" / "state.sqlite") as conn:
+        assert {row[0] for row in conn.execute("SELECT path FROM seen")} == set(allowed)
 
 
 def test_filters_file_types(git_repo: GitRepo) -> None:
