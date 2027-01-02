@@ -123,7 +123,7 @@ BSD Zero Clause (0BSD)
 | `git fixup` | Create a fixup! commit for the selected commit. |
 | `git log-incoming` | Show commits that are on <target> but not on HEAD, oldest first, ignoring commits whose patch is already on HEAD. |
 | `git samelog` | Show a reflog with content-change and ahead/behind columns against a target. |
-| `git sample-files` | Print random tracked text files that have not been sampled before; `--stats` shows eligible, sampled, and unsampled counts. |
+| `git sample-files` | Print random tracked text files that have not been sampled before; `--eligible`, `--sampled`, and `--unsampled` list matching files without changing state, while `--stats` shows counts. |
 | `git pushf` | Force-push, but only when it is safe for the remote. |
 | `git remotes` | List remotes with their URLs. |
 | `git head` | Show the current commit. |

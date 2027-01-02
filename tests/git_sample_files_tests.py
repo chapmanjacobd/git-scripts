@@ -225,6 +225,22 @@ def test_stats_reports_sampled_and_unsampled_counts_without_sampling(git_repo: G
     assert remaining == {"a.py", "b.py", "c.py"} - set(first)
 
 
+def test_lists_eligible_sampled_and_unsampled_files_read_only(git_repo: GitRepo) -> None:
+    """Listing modes print all matching files without changing sampling state."""
+    for path in ("a.py", "b.py", "c.py"):
+        git_repo.commit_file(path, "x = 1\n", path)
+    git_repo.commit_file("assets/logo.svg", "<svg/>\n", "svg")
+
+    sampled = sampled_paths(git_repo, "--count=1")
+    state = git_repo.git_dir() / "git-sample-files" / "state.sqlite"
+    state_before = state.read_bytes()
+
+    assert sampled_paths(git_repo, "--eligible") == ["a.py", "b.py", "c.py"]
+    assert sampled_paths(git_repo, "--sampled") == sorted(sampled)
+    assert sampled_paths(git_repo, "--unsampled") == sorted({"a.py", "b.py", "c.py"} - set(sampled))
+    assert state.read_bytes() == state_before
+
+
 def test_reset_forgets_history(git_repo: GitRepo) -> None:
     """--reset clears the recorded files so they can be sampled again."""
     for path in ("a.py", "b.py", "c.py"):
